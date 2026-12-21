@@ -839,45 +839,6 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
-.page-heading-group {
-  min-width: 0;
-}
-
-.page-title-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.active-view-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent-text);
-  border: 1px solid hsla(196, 74%, 38%, 0.22);
-  font-size: 12.5px;
-  font-weight: 600;
-  line-height: 1.4;
-  white-space: nowrap;
-  max-width: 100%;
-}
-
-[data-theme="dark"] .active-view-badge {
-  border-color: hsla(192, 68%, 50%, 0.28);
-}
-
-.active-view-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex-shrink: 0;
-}
-
 .toolbar-actions {
   display: flex;
   align-items: center;
