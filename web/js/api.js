@@ -39,21 +39,39 @@ async function request(path, options = {}, { notifyUnauthorized = true } = {}) {
     const err = new Error(data?.error || 'Váratlan hiba történt a kérés során.');
     err.status = response.status;
     err.code = data?.code;
+    err.data = data;
     throw err;
   }
 
   return data;
 }
 
+function parseFilenameFromHeader(header) {
+  if (!header) return 'adatbazis.csv';
+  const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (utf8Match) {
+    try {
+      return decodeURIComponent(utf8Match[1]);
+    } catch {
+      // ignore
+    }
+  }
+  const plainMatch = /filename="([^"]+)"/i.exec(header);
+  if (plainMatch) return plainMatch[1];
+  return 'adatbazis.csv';
+}
+
 export const api = {
   authStatus: () => request('/api/auth/status', { method: 'GET' }, { notifyUnauthorized: false }),
-  setupPasscode: (appName, passcode) =>
-    request('/api/auth/setup', { method: 'POST', body: JSON.stringify({ appName, passcode }) }, { notifyUnauthorized: false }),
+  setupPasscode: (payload) =>
+    request('/api/auth/setup', { method: 'POST', body: JSON.stringify(payload) }, { notifyUnauthorized: false }),
   login: (passcode) =>
     request('/api/auth/login', { method: 'POST', body: JSON.stringify({ passcode }) }, { notifyUnauthorized: false }),
   logout: () => request('/api/auth/logout', { method: 'POST' }, { notifyUnauthorized: false }),
   updateAppName: (appName) =>
     request('/api/settings/name', { method: 'PUT', body: JSON.stringify({ appName }) }),
+  updateParties: (payload) =>
+    request('/api/settings/parties', { method: 'PUT', body: JSON.stringify(payload) }, { notifyUnauthorized: false }),
   changePasscode: (currentPasscode, newPasscode) =>
     request(
       '/api/auth/change-passcode',
@@ -76,12 +94,43 @@ export const api = {
 
   createRecord: (values) =>
     request('/api/records', { method: 'POST', body: JSON.stringify({ values }) }),
-  updateRecord: (id, values) =>
-    request(`/api/records/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ values }) }),
+  updateRecord: (id, values, expectedUpdatedAt) =>
+    request(`/api/records/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ values, expectedUpdatedAt }),
+    }),
   deleteRecord: (id) =>
     request(`/api/records/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   getServerInfo: () => request('/api/server-info', { method: 'GET' }),
+
+  downloadExportCsv: async () => {
+    let response;
+    try {
+      response = await fetch('/api/export.csv', { method: 'GET', credentials: 'same-origin' });
+    } catch {
+      throw new Error('Nem sikerült elérni a szervert. Ellenőrizze a hálózati kapcsolatot.');
+    }
+    if (response.status === 401 && unauthorizedHandler) {
+      unauthorizedHandler('A munkamenet lejárt. Kérjük, jelentkezzen be újra.');
+      const err = new Error('A munkamenet lejárt.');
+      err.status = 401;
+      throw err;
+    }
+    if (!response.ok) {
+      throw new Error('Nem sikerült letölteni az exportfájlt.');
+    }
+    const blob = await response.blob();
+    const filename = parseFilenameFromHeader(response.headers.get('Content-Disposition'));
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
 };
 
 export function connectEvents({ onStatus, onDataChanged, onFieldsChanged, onSettingsChanged, onAuthInvalidated }) {
@@ -130,7 +179,7 @@ export function connectEvents({ onStatus, onDataChanged, onFieldsChanged, onSett
     if (!closedByApp) {
       closedByApp = true;
       es.close();
-      onAuthInvalidated?.('A jelszót módosították. A biztonság érdekében minden eszközön újra be kell jelentkezni.');
+      onAuthInvalidated?.('A jelszavakat módosították. A biztonság érdekében minden eszközön újra be kell jelentkezni.');
     }
   });
 

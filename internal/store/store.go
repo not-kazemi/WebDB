@@ -25,13 +25,20 @@ const (
 	activeDBFileName   = "adatbazis.json"
 	authConfigFileName = "beallitasok.json"
 	backupDirName      = "biztonsagi_mentes"
+	dailyBackupDirName = "napi_mentesek"
 	trashFileName      = "torolt_adatok_mentes.json"
 	journalFileName    = "torlesi_naplo.jsonl"
+	maxDailyBackups    = 30
+
+	Party1ID          = "party1"
+	Party2ID          = "party2"
+	defaultParty1Name = "1. fél"
+	defaultParty2Name = "2. fél"
 )
 
 var (
-	// ErrAlreadyInitialized indicates the initial passcode has already been configured.
-	ErrAlreadyInitialized = errors.New("a jelszó már korábban be lett állítva")
+	// ErrAlreadyInitialized indicates the initial passcode setup has already been completed.
+	ErrAlreadyInitialized = errors.New("a beállítás már korábban elkészült")
 	// ErrNotInitialized indicates no passcode exists yet.
 	ErrNotInitialized = errors.New("még nincs beállítva jelszó")
 	// ErrInvalidPasscode indicates a wrong passcode was supplied.
@@ -40,6 +47,8 @@ var (
 	ErrNotFound = errors.New("a kért elem nem található")
 	// ErrValidation indicates user input failed Hungarian validation rules.
 	ErrValidation = errors.New("érvénytelen adat")
+	// ErrConflict indicates optimistic concurrency conflict during record update.
+	ErrConflict = errors.New("ütközés történt")
 )
 
 func validationError(msg string) error {
@@ -56,42 +65,49 @@ func ValidationMessage(err error) string {
 	return strings.TrimPrefix(msg, prefix)
 }
 
-// Store persists active data, auth config, and separate soft-delete backups safely on disk.
+// Store persists active data, auth config, daily snapshots, and soft-delete backups safely on disk.
 type Store struct {
-	mu          sync.RWMutex
-	dataDir     string
-	dbPath      string
-	authPath    string
-	backupDir   string
-	trashPath   string
-	journalPath string
+	mu                  sync.RWMutex
+	dataDir             string
+	dbPath              string
+	authPath            string
+	backupDir           string
+	dailyBackupDir      string
+	trashPath           string
+	journalPath         string
+	lastDailyBackupDate string
 
-	db   ActiveDatabase
-	auth AuthConfig
+	db    ActiveDatabase
+	auth  AuthConfig
 	trash TrashBackup
 }
 
-// Open initializes or loads the database, auth settings, and backup files from dataDir.
+// Open initializes or loads the database, auth settings, daily backups, and trash backup files from dataDir.
 func Open(dataDir string) (*Store, error) {
 	absDir, err := filepath.Abs(dataDir)
 	if err != nil {
 		return nil, err
 	}
 	backupDir := filepath.Join(absDir, backupDirName)
+	dailyDir := filepath.Join(backupDir, dailyBackupDirName)
 	if err := os.MkdirAll(absDir, 0o755); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(backupDir, 0o755); err != nil {
 		return nil, err
 	}
+	if err := os.MkdirAll(dailyDir, 0o755); err != nil {
+		return nil, err
+	}
 
 	s := &Store{
-		dataDir:     absDir,
-		dbPath:      filepath.Join(absDir, activeDBFileName),
-		authPath:    filepath.Join(absDir, authConfigFileName),
-		backupDir:   backupDir,
-		trashPath:   filepath.Join(backupDir, trashFileName),
-		journalPath: filepath.Join(backupDir, journalFileName),
+		dataDir:        absDir,
+		dbPath:         filepath.Join(absDir, activeDBFileName),
+		authPath:       filepath.Join(absDir, authConfigFileName),
+		backupDir:      backupDir,
+		dailyBackupDir: dailyDir,
+		trashPath:      filepath.Join(backupDir, trashFileName),
+		journalPath:    filepath.Join(backupDir, journalFileName),
 		db: ActiveDatabase{
 			SchemaVersion: currentSchemaVersion,
 			Fields:        []Field{},
@@ -126,6 +142,31 @@ func Open(dataDir string) (*Store, error) {
 		s.auth.Sessions = make(map[string]Session)
 	}
 
+	authDirty := false
+	// Automatic migration from legacy single-passcode config into PartyAuth slice.
+	if len(s.auth.Parties) == 0 && s.auth.PasscodeHash != "" {
+		s.auth.Parties = []PartyAuth{
+			{
+				ID:           Party1ID,
+				Name:         defaultParty1Name,
+				PasscodeHash: s.auth.PasscodeHash,
+				PasscodeSalt: s.auth.PasscodeSalt,
+				Iterations:   s.auth.Iterations,
+			},
+		}
+		s.auth.PasscodeHash = ""
+		s.auth.PasscodeSalt = ""
+		s.auth.Iterations = 0
+		for tokHash, sess := range s.auth.Sessions {
+			if sess.PartyID == "" {
+				sess.PartyID = Party1ID
+				sess.PartyName = defaultParty1Name
+				s.auth.Sessions[tokHash] = sess
+			}
+		}
+		authDirty = true
+	}
+
 	if err := readJSONIfExists(s.trashPath, &s.trash); err != nil {
 		return nil, fmt.Errorf("nem sikerült betölteni a biztonsági mentést (%s): %w", s.trashPath, err)
 	}
@@ -136,12 +177,18 @@ func Open(dataDir string) (*Store, error) {
 		s.trash.Items = []DeletedRecord{}
 	}
 
-	// Prune expired sessions or sessions from an older authVersion on startup.
-	if s.pruneSessionsLocked(time.Now()) {
+	now := time.Now()
+	if s.pruneSessionsLocked(now.UTC()) {
+		authDirty = true
+	}
+	if authDirty {
 		if err := writeJSONAtomic(s.authPath, &s.auth); err != nil {
 			return nil, err
 		}
 	}
+
+	// Best-effort daily snapshot on startup if database already contains data.
+	s.maybeWriteDailyBackupLocked(now)
 
 	return s, nil
 }
@@ -154,6 +201,11 @@ func (s *Store) DataDir() string {
 // BackupDir returns the absolute path holding soft-deleted backup files.
 func (s *Store) BackupDir() string {
 	return s.backupDir
+}
+
+// DailyBackupDir returns the absolute path holding rolling daily database snapshots.
+func (s *Store) DailyBackupDir() string {
+	return s.dailyBackupDir
 }
 
 func readJSONIfExists(path string, dst any) error {
@@ -237,6 +289,61 @@ func writeJSONAtomic(path string, v any) error {
 	return lastErr
 }
 
+func (s *Store) maybeWriteDailyBackupLocked(now time.Time) {
+	if len(s.db.Fields) == 0 && len(s.db.Records) == 0 {
+		return
+	}
+	dateStr := now.Format("2006-01-02")
+	if s.lastDailyBackupDate == dateStr {
+		return
+	}
+	snapPath := filepath.Join(s.dailyBackupDir, fmt.Sprintf("adatbazis_%s.json", dateStr))
+	if _, err := os.Stat(snapPath); err == nil {
+		s.lastDailyBackupDate = dateStr
+		return
+	}
+	snap := DailySnapshot{
+		SchemaVersion: currentSchemaVersion,
+		BackupDate:    dateStr,
+		CreatedAt:     now.UTC().Format(time.RFC3339),
+		Fields:        s.db.Fields,
+		Records:       s.db.Records,
+		TrashCount:    len(s.trash.Items),
+	}
+	if err := writeJSONAtomic(snapPath, &snap); err != nil {
+		return
+	}
+	s.lastDailyBackupDate = dateStr
+	pruneDailyBackups(s.dailyBackupDir, maxDailyBackups)
+}
+
+func pruneDailyBackups(dir string, keep int) {
+	if keep <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, "adatbazis_") && strings.HasSuffix(name, ".json") && !strings.HasSuffix(name, ".elozo") {
+			names = append(names, name)
+		}
+	}
+	if len(names) <= keep {
+		return
+	}
+	sort.Strings(names)
+	for _, old := range names[:len(names)-keep] {
+		_ = os.Remove(filepath.Join(dir, old))
+	}
+}
+
 func appendJournalLine(path string, item DeletedRecord) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -298,6 +405,34 @@ func cloneDeletedRecord(d DeletedRecord) DeletedRecord {
 	return d
 }
 
+func (s *Store) findPartyLocked(id string) (int, *PartyAuth) {
+	for i := range s.auth.Parties {
+		if s.auth.Parties[i].ID == id {
+			return i, &s.auth.Parties[i]
+		}
+	}
+	return -1, nil
+}
+
+func (s *Store) listPartiesLocked() []PartyInfo {
+	out := make([]PartyInfo, 0, len(s.auth.Parties))
+	for _, p := range s.auth.Parties {
+		out = append(out, PartyInfo{
+			ID:          p.ID,
+			Name:        p.Name,
+			HasPasscode: p.PasscodeHash != "",
+		})
+	}
+	return out
+}
+
+// ListParties returns safe party metadata without passcode hashes.
+func (s *Store) ListParties() []PartyInfo {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.listPartiesLocked()
+}
+
 func (s *Store) pruneSessionsLocked(now time.Time) bool {
 	changed := false
 	for tokenHash, sess := range s.auth.Sessions {
@@ -309,7 +444,7 @@ func (s *Store) pruneSessionsLocked(now time.Time) bool {
 	return changed
 }
 
-func (s *Store) createSessionLocked(clientInfo string, now time.Time) (string, error) {
+func (s *Store) createSessionLocked(party PartyAuth, clientInfo string, now time.Time) (string, error) {
 	rawToken, tokenHash, err := auth.NewSessionToken()
 	if err != nil {
 		return "", err
@@ -322,6 +457,8 @@ func (s *Store) createSessionLocked(clientInfo string, now time.Time) (string, e
 	s.auth.Sessions[tokenHash] = Session{
 		ID:          sessID,
 		AuthVersion: s.auth.AuthVersion,
+		PartyID:     party.ID,
+		PartyName:   party.Name,
 		CreatedAt:   now,
 		LastSeenAt:  now,
 		ExpiresAt:   now.Add(auth.SessionTTL),
@@ -330,11 +467,11 @@ func (s *Store) createSessionLocked(clientInfo string, now time.Time) (string, e
 	return rawToken, nil
 }
 
-// IsInitialized reports whether a passcode has been configured.
+// IsInitialized reports whether at least the primary party passcode has been configured.
 func (s *Store) IsInitialized() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.auth.PasscodeHash != ""
+	return len(s.auth.Parties) > 0 && s.auth.Parties[0].PasscodeHash != ""
 }
 
 // ActiveSessionCount returns the number of currently valid sessions.
@@ -369,45 +506,100 @@ func validateAppName(name string) (string, error) {
 	return trimmed, nil
 }
 
-// SetupPasscode configures the initial database name and passcode on first launch and opens the first session.
-func (s *Store) SetupPasscode(appName, passcode, clientInfo string) (string, error) {
+func validatePartyName(name, fallback string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		trimmed = fallback
+	}
+	if len([]rune(trimmed)) > 50 {
+		return "", validationError("a fél neve legfeljebb 50 karakter lehet")
+	}
+	return trimmed, nil
+}
+
+// SetupPasscode configures the initial database name and 1 or 2 party passcodes on first launch.
+func (s *Store) SetupPasscode(in SetupInput, clientInfo string) (string, PartyInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.auth.PasscodeHash != "" {
-		return "", ErrAlreadyInitialized
+	if len(s.auth.Parties) > 0 && s.auth.Parties[0].PasscodeHash != "" {
+		return "", PartyInfo{}, ErrAlreadyInitialized
 	}
-	trimmedName, err := validateAppName(appName)
+	trimmedAppName, err := validateAppName(in.AppName)
 	if err != nil {
-		return "", err
-	}
-	if len([]rune(passcode)) < 4 {
-		return "", validationError("a jelszónak legalább 4 karakter hosszúnak kell lennie")
+		return "", PartyInfo{}, err
 	}
 
-	hashHex, saltHex, iterations, err := auth.HashPasscode(passcode)
+	p1Name, err := validatePartyName(in.Party1Name, defaultParty1Name)
 	if err != nil {
-		return "", err
+		return "", PartyInfo{}, err
+	}
+	if len([]rune(in.Party1Passcode)) < 4 {
+		return "", PartyInfo{}, validationError("az 1. fél jelszavának legalább 4 karakter hosszúnak kell lennie")
+	}
+
+	hash1, salt1, iter1, err := auth.HashPasscode(in.Party1Passcode)
+	if err != nil {
+		return "", PartyInfo{}, err
+	}
+	parties := []PartyAuth{
+		{
+			ID:           Party1ID,
+			Name:         p1Name,
+			PasscodeHash: hash1,
+			PasscodeSalt: salt1,
+			Iterations:   iter1,
+		},
+	}
+
+	useParty2 := in.Party2Enabled || in.Party2Passcode != ""
+	if useParty2 {
+		p2Name, err := validatePartyName(in.Party2Name, defaultParty2Name)
+		if err != nil {
+			return "", PartyInfo{}, err
+		}
+		if strings.EqualFold(p1Name, p2Name) {
+			return "", PartyInfo{}, validationError("a két fél neve nem lehet azonos")
+		}
+		if len([]rune(in.Party2Passcode)) < 4 {
+			return "", PartyInfo{}, validationError("a 2. fél jelszavának legalább 4 karakter hosszúnak kell lennie")
+		}
+		if in.Party2Passcode == in.Party1Passcode {
+			return "", PartyInfo{}, validationError("a két fél jelszava nem lehet azonos, hogy a rendszer meg tudja különböztetni őket")
+		}
+		hash2, salt2, iter2, err := auth.HashPasscode(in.Party2Passcode)
+		if err != nil {
+			return "", PartyInfo{}, err
+		}
+		parties = append(parties, PartyAuth{
+			ID:           Party2ID,
+			Name:         p2Name,
+			PasscodeHash: hash2,
+			PasscodeSalt: salt2,
+			Iterations:   iter2,
+		})
 	}
 
 	now := time.Now().UTC()
+	nextVersion := s.auth.AuthVersion + 1
+	prevAuth := s.auth
 	s.auth = AuthConfig{
-		AppName:      trimmedName,
-		PasscodeHash: hashHex,
-		PasscodeSalt: saltHex,
-		Iterations:   iterations,
-		AuthVersion:  1,
-		UpdatedAt:    now,
-		Sessions:     make(map[string]Session),
+		AppName:     trimmedAppName,
+		Parties:     parties,
+		AuthVersion: nextVersion,
+		UpdatedAt:   now,
+		Sessions:    make(map[string]Session),
 	}
-	rawToken, err := s.createSessionLocked(clientInfo, now)
+	rawToken, err := s.createSessionLocked(parties[0], clientInfo, now)
 	if err != nil {
-		return "", err
+		s.auth = prevAuth
+		return "", PartyInfo{}, err
 	}
 	if err := writeJSONAtomic(s.authPath, &s.auth); err != nil {
-		return "", err
+		s.auth = prevAuth
+		return "", PartyInfo{}, err
 	}
-	return rawToken, nil
+	return rawToken, PartyInfo{ID: parties[0].ID, Name: parties[0].Name, HasPasscode: true}, nil
 }
 
 // UpdateAppName updates and persists the database display name.
@@ -415,7 +607,7 @@ func (s *Store) UpdateAppName(name string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.auth.PasscodeHash == "" {
+	if len(s.auth.Parties) == 0 || s.auth.Parties[0].PasscodeHash == "" {
 		return "", ErrNotInitialized
 	}
 	trimmed, err := validateAppName(name)
@@ -435,26 +627,216 @@ func (s *Store) UpdateAppName(name string) (string, error) {
 	return trimmed, nil
 }
 
-// Login validates the passcode and creates a new session token.
-func (s *Store) Login(passcode, clientInfo string) (string, error) {
+// UpdateParties updates generic party labels and optionally updates/adds/removes passcodes.
+// Any passcode change increments AuthVersion and invalidates all active sessions.
+func (s *Store) UpdateParties(actorPartyID string, in UpdatePartiesInput) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.auth.PasscodeHash == "" {
-		return "", ErrNotInitialized
-	}
-	if !auth.VerifyPasscode(passcode, s.auth.PasscodeHash, s.auth.PasscodeSalt, s.auth.Iterations) {
-		return "", ErrInvalidPasscode
+	if len(s.auth.Parties) == 0 || s.auth.Parties[0].PasscodeHash == "" {
+		return false, ErrNotInitialized
 	}
 
-	rawToken, err := s.createSessionLocked(clientInfo, time.Now().UTC())
+	existingP1 := s.auth.Parties[0]
+	var existingP2 *PartyAuth
+	if _, p := s.findPartyLocked(Party2ID); p != nil && p.PasscodeHash != "" {
+		copyP2 := *p
+		existingP2 = &copyP2
+	}
+
+	p1Name, err := validatePartyName(in.Party1Name, existingP1.Name)
 	if err != nil {
-		return "", err
+		return false, err
+	}
+
+	p2NameDefault := defaultParty2Name
+	if existingP2 != nil {
+		p2NameDefault = existingP2.Name
+	}
+	p2Name := p2NameDefault
+	if in.Party2Enabled {
+		p2Name, err = validatePartyName(in.Party2Name, p2NameDefault)
+		if err != nil {
+			return false, err
+		}
+		if strings.EqualFold(p1Name, p2Name) {
+			return false, validationError("a két fél neve nem lehet azonos")
+		}
+	}
+
+	p1Change := in.Party1NewPasscode != ""
+	p2Change := in.Party2Enabled && in.Party2NewPasscode != ""
+	p2Add := in.Party2Enabled && existingP2 == nil
+	p2Remove := !in.Party2Enabled && existingP2 != nil
+	passcodesChanged := p1Change || p2Change || p2Add || p2Remove
+
+	if passcodesChanged {
+		_, actor := s.findPartyLocked(actorPartyID)
+		if actor == nil {
+			actor = &s.auth.Parties[0]
+		}
+		if !auth.VerifyPasscode(in.CurrentPasscode, actor.PasscodeHash, actor.PasscodeSalt, actor.Iterations) {
+			return false, ErrInvalidPasscode
+		}
+		if p1Change && len([]rune(in.Party1NewPasscode)) < 4 {
+			return false, validationError("az 1. fél új jelszavának legalább 4 karakter hosszúnak kell lennie")
+		}
+		if p2Add && len([]rune(in.Party2NewPasscode)) < 4 {
+			return false, validationError("a 2. fél jelszavának legalább 4 karakter hosszúnak kell lennie")
+		}
+		if p2Change && len([]rune(in.Party2NewPasscode)) < 4 {
+			return false, validationError("a 2. fél új jelszavának legalább 4 karakter hosszúnak kell lennie")
+		}
+
+		// Prevent passcode collisions between party 1 and party 2.
+		if p1Change && p2Change {
+			if in.Party1NewPasscode == in.Party2NewPasscode {
+				return false, validationError("a két fél jelszava nem lehet azonos")
+			}
+		} else if p1Change && in.Party2Enabled && existingP2 != nil {
+			if auth.VerifyPasscode(in.Party1NewPasscode, existingP2.PasscodeHash, existingP2.PasscodeSalt, existingP2.Iterations) {
+				return false, validationError("a két fél jelszava nem lehet azonos")
+			}
+		} else if p2Change {
+			if auth.VerifyPasscode(in.Party2NewPasscode, existingP1.PasscodeHash, existingP1.PasscodeSalt, existingP1.Iterations) {
+				return false, validationError("a két fél jelszava nem lehet azonos")
+			}
+		}
+	}
+
+	nextP1 := existingP1
+	nextP1.Name = p1Name
+	if p1Change {
+		h, salt, iter, err := auth.HashPasscode(in.Party1NewPasscode)
+		if err != nil {
+			return false, err
+		}
+		nextP1.PasscodeHash = h
+		nextP1.PasscodeSalt = salt
+		nextP1.Iterations = iter
+	}
+
+	nextParties := []PartyAuth{nextP1}
+	if in.Party2Enabled {
+		var nextP2 PartyAuth
+		if existingP2 != nil {
+			nextP2 = *existingP2
+		} else {
+			nextP2 = PartyAuth{ID: Party2ID}
+		}
+		nextP2.Name = p2Name
+		if p2Change {
+			h, salt, iter, err := auth.HashPasscode(in.Party2NewPasscode)
+			if err != nil {
+				return false, err
+			}
+			nextP2.PasscodeHash = h
+			nextP2.PasscodeSalt = salt
+			nextP2.Iterations = iter
+		}
+		nextParties = append(nextParties, nextP2)
+	}
+
+	prevAuth := s.auth
+	s.auth.Parties = nextParties
+	s.auth.UpdatedAt = time.Now().UTC()
+	if passcodesChanged {
+		s.auth.AuthVersion++
+		s.auth.Sessions = make(map[string]Session)
+	} else {
+		// Keep sessions valid and update cached party names immediately.
+		nameByID := make(map[string]string, len(nextParties))
+		for _, p := range nextParties {
+			nameByID[p.ID] = p.Name
+		}
+		for tok, sess := range s.auth.Sessions {
+			if updatedName, ok := nameByID[sess.PartyID]; ok {
+				sess.PartyName = updatedName
+				s.auth.Sessions[tok] = sess
+			}
+		}
+	}
+
+	if err := writeJSONAtomic(s.authPath, &s.auth); err != nil {
+		s.auth = prevAuth
+		return false, err
+	}
+	return passcodesChanged, nil
+}
+
+// ChangePasscode updates the caller party's passcode, increments AuthVersion, and invalidates ALL sessions.
+func (s *Store) ChangePasscode(actorPartyID, currentPasscode, newPasscode string) error {
+	parties := s.ListParties()
+	if len(parties) == 0 {
+		return ErrNotInitialized
+	}
+	in := UpdatePartiesInput{
+		CurrentPasscode: currentPasscode,
+		Party1Name:      parties[0].Name,
+	}
+	if len(parties) > 1 {
+		in.Party2Enabled = true
+		in.Party2Name = parties[1].Name
+	}
+	if actorPartyID == Party2ID && in.Party2Enabled {
+		in.Party2NewPasscode = newPasscode
+	} else {
+		in.Party1NewPasscode = newPasscode
+	}
+	_, err := s.UpdateParties(actorPartyID, in)
+	return err
+}
+
+// ResetPasscodes clears all configured passcodes and sessions while keeping AppName and all database records intact.
+func (s *Store) ResetPasscodes() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	prevAuth := s.auth
+	s.auth.Parties = nil
+	s.auth.PasscodeHash = ""
+	s.auth.PasscodeSalt = ""
+	s.auth.Iterations = 0
+	s.auth.AuthVersion++
+	s.auth.Sessions = make(map[string]Session)
+	s.auth.UpdatedAt = time.Now().UTC()
+
+	if err := writeJSONAtomic(s.authPath, &s.auth); err != nil {
+		s.auth = prevAuth
+		return err
+	}
+	return nil
+}
+
+// Login validates the passcode against all configured parties and creates a new session token.
+func (s *Store) Login(passcode, clientInfo string) (string, PartyInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(s.auth.Parties) == 0 || s.auth.Parties[0].PasscodeHash == "" {
+		return "", PartyInfo{}, ErrNotInitialized
+	}
+
+	var matched *PartyAuth
+	for i := range s.auth.Parties {
+		p := &s.auth.Parties[i]
+		if auth.VerifyPasscode(passcode, p.PasscodeHash, p.PasscodeSalt, p.Iterations) {
+			matched = p
+			break
+		}
+	}
+	if matched == nil {
+		return "", PartyInfo{}, ErrInvalidPasscode
+	}
+
+	rawToken, err := s.createSessionLocked(*matched, clientInfo, time.Now().UTC())
+	if err != nil {
+		return "", PartyInfo{}, err
 	}
 	if err := writeJSONAtomic(s.authPath, &s.auth); err != nil {
-		return "", err
+		return "", PartyInfo{}, err
 	}
-	return rawToken, nil
+	return rawToken, PartyInfo{ID: matched.ID, Name: matched.Name, HasPasscode: true}, nil
 }
 
 // ValidateSession verifies a raw cookie token against active sessions and current AuthVersion.
@@ -465,7 +847,7 @@ func (s *Store) ValidateSession(rawToken string) (Session, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	if s.auth.PasscodeHash == "" {
+	if len(s.auth.Parties) == 0 || s.auth.Parties[0].PasscodeHash == "" {
 		return Session{}, false
 	}
 	tokenHash := auth.HashToken(rawToken)
@@ -478,6 +860,9 @@ func (s *Store) ValidateSession(rawToken string) (Session, bool) {
 	}
 	if !time.Now().UTC().Before(sess.ExpiresAt) {
 		return Session{}, false
+	}
+	if _, p := s.findPartyLocked(sess.PartyID); p != nil {
+		sess.PartyName = p.Name
 	}
 	return sess, true
 }
@@ -495,36 +880,6 @@ func (s *Store) Logout(rawToken string) error {
 		return nil
 	}
 	delete(s.auth.Sessions, tokenHash)
-	return writeJSONAtomic(s.authPath, &s.auth)
-}
-
-// ChangePasscode updates the passcode, increments AuthVersion, and invalidates ALL sessions.
-func (s *Store) ChangePasscode(currentPasscode, newPasscode string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.auth.PasscodeHash == "" {
-		return ErrNotInitialized
-	}
-	if !auth.VerifyPasscode(currentPasscode, s.auth.PasscodeHash, s.auth.PasscodeSalt, s.auth.Iterations) {
-		return ErrInvalidPasscode
-	}
-	if len([]rune(newPasscode)) < 4 {
-		return validationError("az új jelszónak legalább 4 karakter hosszúnak kell lennie")
-	}
-
-	hashHex, saltHex, iterations, err := auth.HashPasscode(newPasscode)
-	if err != nil {
-		return err
-	}
-
-	s.auth.PasscodeHash = hashHex
-	s.auth.PasscodeSalt = saltHex
-	s.auth.Iterations = iterations
-	s.auth.AuthVersion++
-	s.auth.UpdatedAt = time.Now().UTC()
-	s.auth.Sessions = make(map[string]Session)
-
 	return writeJSONAtomic(s.authPath, &s.auth)
 }
 
@@ -644,6 +999,7 @@ func (s *Store) CreateField(name string, ftype FieldType, required bool, options
 		s.db.Fields = s.db.Fields[:len(s.db.Fields)-1]
 		return Field{}, err
 	}
+	s.maybeWriteDailyBackupLocked(time.Now())
 	return cloneField(field), nil
 }
 
@@ -701,6 +1057,7 @@ func (s *Store) UpdateField(id, name string, ftype FieldType, required bool, opt
 		s.db.Fields[idx] = prev
 		return Field{}, err
 	}
+	s.maybeWriteDailyBackupLocked(time.Now())
 	return cloneField(updated), nil
 }
 
@@ -722,7 +1079,6 @@ func (s *Store) ReorderFields(orderedIDs []string) error {
 	prevFields := make([]Field, len(s.db.Fields))
 	copy(prevFields, s.db.Fields)
 
-	// Keep any active field not listed at the end in its previous order.
 	remaining := make([]int, 0)
 	for i, f := range s.db.Fields {
 		if f.Archived {
@@ -746,6 +1102,7 @@ func (s *Store) ReorderFields(orderedIDs []string) error {
 		s.db.Fields = prevFields
 		return err
 	}
+	s.maybeWriteDailyBackupLocked(time.Now())
 	return nil
 }
 
@@ -773,6 +1130,7 @@ func (s *Store) ArchiveField(id string) error {
 		s.db.Fields[idx] = prev
 		return err
 	}
+	s.maybeWriteDailyBackupLocked(time.Now())
 	return nil
 }
 
@@ -785,6 +1143,18 @@ func (s *Store) ListRecords() []Record {
 		out[i] = cloneRecord(r)
 	}
 	return out
+}
+
+// GetRecord returns a copy of a single active record by ID.
+func (s *Store) GetRecord(id string) (Record, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, r := range s.db.Records {
+		if r.ID == id {
+			return cloneRecord(r), true
+		}
+	}
+	return Record{}, false
 }
 
 // ListTrash returns copies of all soft-removed records in the separate backup store.
@@ -851,7 +1221,6 @@ func normalizeValueForField(f Field, raw any) (any, error) {
 				}
 				return nil, nil
 			}
-			// Accept Hungarian comma decimal separator and spaces.
 			normalized := strings.ReplaceAll(strings.ReplaceAll(trimmed, " ", ""), ",", ".")
 			n, err := strconv.ParseFloat(normalized, 64)
 			if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
@@ -924,8 +1293,8 @@ func normalizeValueForField(f Field, raw any) (any, error) {
 	}
 }
 
-// CreateRecord validates and inserts a new record into the active database.
-func (s *Store) CreateRecord(values map[string]any) (Record, error) {
+// CreateRecord validates and inserts a new record into the active database with actor attribution.
+func (s *Store) CreateRecord(values map[string]any, actor string) (Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -952,11 +1321,14 @@ func (s *Store) CreateRecord(values map[string]any) (Record, error) {
 		return Record{}, err
 	}
 	now := time.Now().UTC()
+	actorName := strings.TrimSpace(actor)
 	rec := Record{
 		ID:        id,
 		Values:    normalized,
 		CreatedAt: now,
 		UpdatedAt: now,
+		CreatedBy: actorName,
+		UpdatedBy: actorName,
 	}
 
 	s.db.Records = append(s.db.Records, rec)
@@ -964,11 +1336,12 @@ func (s *Store) CreateRecord(values map[string]any) (Record, error) {
 		s.db.Records = s.db.Records[:len(s.db.Records)-1]
 		return Record{}, err
 	}
+	s.maybeWriteDailyBackupLocked(time.Now())
 	return cloneRecord(rec), nil
 }
 
-// UpdateRecord updates active field values on an existing record while preserving archived keys.
-func (s *Store) UpdateRecord(id string, values map[string]any) (Record, error) {
+// UpdateRecord updates active field values on an existing record with optimistic concurrency checking.
+func (s *Store) UpdateRecord(id string, values map[string]any, actor string, expectedUpdatedAt *time.Time) (Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -984,8 +1357,11 @@ func (s *Store) UpdateRecord(id string, values map[string]any) (Record, error) {
 	}
 
 	prev := cloneRecord(s.db.Records[idx])
-	merged := cloneMap(prev.Values)
+	if expectedUpdatedAt != nil && !expectedUpdatedAt.IsZero() && !prev.UpdatedAt.Equal(*expectedUpdatedAt) {
+		return Record{}, ErrConflict
+	}
 
+	merged := cloneMap(prev.Values)
 	for _, f := range s.listActiveFieldsLocked() {
 		var raw any
 		if values != nil {
@@ -998,22 +1374,29 @@ func (s *Store) UpdateRecord(id string, values map[string]any) (Record, error) {
 		merged[f.ID] = val
 	}
 
+	actorName := strings.TrimSpace(actor)
+	if actorName == "" {
+		actorName = prev.UpdatedBy
+	}
 	updated := Record{
 		ID:        prev.ID,
 		Values:    merged,
 		CreatedAt: prev.CreatedAt,
 		UpdatedAt: time.Now().UTC(),
+		CreatedBy: prev.CreatedBy,
+		UpdatedBy: actorName,
 	}
 	s.db.Records[idx] = updated
 	if err := writeJSONAtomic(s.dbPath, &s.db); err != nil {
 		s.db.Records[idx] = prev
 		return Record{}, err
 	}
+	s.maybeWriteDailyBackupLocked(time.Now())
 	return cloneRecord(updated), nil
 }
 
 // SoftDeleteRecord removes a record from active storage and writes a snapshot into the separate backup store and journal.
-func (s *Store) SoftDeleteRecord(id string) (DeletedRecord, error) {
+func (s *Store) SoftDeleteRecord(id, actor string) (DeletedRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1052,6 +1435,9 @@ func (s *Store) SoftDeleteRecord(id string) (DeletedRecord, error) {
 		CreatedAt:     rec.CreatedAt,
 		UpdatedAt:     rec.UpdatedAt,
 		DeletedAt:     time.Now().UTC(),
+		CreatedBy:     rec.CreatedBy,
+		UpdatedBy:     rec.UpdatedBy,
+		DeletedBy:     strings.TrimSpace(actor),
 	}
 
 	prevTrash := make([]DeletedRecord, len(s.trash.Items))
@@ -1076,13 +1462,14 @@ func (s *Store) SoftDeleteRecord(id string) (DeletedRecord, error) {
 		s.db.Records = prevRecords
 		return DeletedRecord{}, err
 	}
+	s.maybeWriteDailyBackupLocked(time.Now())
 
 	return cloneDeletedRecord(deleted), nil
 }
 
 // RestoreRecord moves a soft-removed record from backup back into the active database.
 // The append-only journal remains untouched as permanent worst-case history.
-func (s *Store) RestoreRecord(id string) (Record, error) {
+func (s *Store) RestoreRecord(id, actor string) (Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1098,11 +1485,17 @@ func (s *Store) RestoreRecord(id string) (Record, error) {
 	}
 
 	item := s.trash.Items[idx]
+	actorName := strings.TrimSpace(actor)
+	if actorName == "" {
+		actorName = item.UpdatedBy
+	}
 	restored := Record{
 		ID:        item.ID,
 		Values:    cloneMap(item.Values),
 		CreatedAt: item.CreatedAt,
 		UpdatedAt: time.Now().UTC(),
+		CreatedBy: item.CreatedBy,
+		UpdatedBy: actorName,
 	}
 
 	prevRecords := make([]Record, len(s.db.Records))
@@ -1121,6 +1514,7 @@ func (s *Store) RestoreRecord(id string) (Record, error) {
 		s.trash.Items = prevTrash
 		return Record{}, err
 	}
+	s.maybeWriteDailyBackupLocked(time.Now())
 
 	return cloneRecord(restored), nil
 }

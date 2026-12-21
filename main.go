@@ -78,12 +78,12 @@ func printBanner(port int, host string, st *store.Store) {
 	fmt.Printf("  Helyi megnyitás:      %s\n", localURL)
 
 	if len(lanURLs) > 0 {
-		fmt.Println("  Munkahelyi Wi-Fi / LAN címek:")
+		fmt.Println("  Helyi Wi-Fi / LAN címek:")
 		for _, u := range lanURLs {
 			fmt.Printf("    -> %s\n", u)
 		}
 	} else {
-		fmt.Println("  Munkahelyi Wi-Fi / LAN cím: nem észlelhető aktív helyi hálózat")
+		fmt.Println("  Helyi Wi-Fi / LAN cím: nem észlelhető aktív helyi hálózat")
 	}
 
 	if len(tsURLs) > 0 {
@@ -95,8 +95,9 @@ func printBanner(port int, host string, st *store.Store) {
 
 	fmt.Printf("  Adatbázis mappa:      %s\n", st.DataDir())
 	fmt.Printf("  Biztonsági mentések:  %s\n", st.BackupDir())
+	fmt.Printf("  Napi pillanatképek:   %s\n", st.DailyBackupDir())
 	if !st.IsInitialized() {
-		fmt.Println("  Állapot:              Első indítás — nyissa meg a böngészőt a név és a jelszó beállításához!")
+		fmt.Println("  Állapot:              Első indítás — nyissa meg a böngészőt a név és a jelszavak beállításához!")
 	} else {
 		fmt.Println("  Állapot:              Fut és fogadja a csatlakozásokat")
 	}
@@ -109,12 +110,26 @@ func main() {
 	host := flag.String("host", envOrDefault("WEBDB_HOST", "0.0.0.0"), "Figyelő hálózati cím (alapértelmezett: 0.0.0.0)")
 	dataDir := flag.String("data-dir", defaultDataDir(), "Az adatbázis és biztonsági mentések mappája")
 	noBrowser := flag.Bool("no-browser", false, "Ne nyissa meg automatikusan a böngészőt indításkor")
+	resetPasscode := flag.Bool("reset-passcode", false, "Jelszavak visszaállítása az adatok és biztonsági mentések megtartásával")
 	flag.Parse()
 
 	st, err := store.Open(*dataDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Hiba az adatbázis megnyitásakor: %v\n", err)
 		os.Exit(1)
+	}
+
+	if *resetPasscode {
+		if err := st.ResetPasscodes(); err != nil {
+			fmt.Fprintf(os.Stderr, "Nem sikerült visszaállítani a jelszavakat: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("============================================================")
+		fmt.Println("  A jelszavak sikeresen visszaálltak!")
+		fmt.Println("  Minden adat, mező és biztonsági mentés érintetlen maradt.")
+		fmt.Println("  Indítsa el a programot normál módon az új jelszó beállításához.")
+		fmt.Println("============================================================")
+		return
 	}
 
 	webFS, err := WebFS()

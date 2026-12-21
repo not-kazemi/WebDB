@@ -30,6 +30,9 @@ function loadInitialSort() {
 
 export const state = {
   appName: '',
+  currentParty: null,
+  parties: [],
+  searchQuery: '',
   theme: loadInitialTheme(),
   view: 'records', // 'records' | 'trash'
   sortConfig: loadInitialSort(),
@@ -43,6 +46,21 @@ export const state = {
 
 export function setAppName(name) {
   state.appName = String(name || '').trim();
+}
+
+export function setPartyState(currentParty, parties) {
+  if (currentParty !== undefined) {
+    state.currentParty = currentParty || null;
+  }
+  if (Array.isArray(parties)) {
+    state.parties = parties;
+    if (state.currentParty) {
+      const updated = parties.find((p) => p.id === state.currentParty.id);
+      if (updated) {
+        state.currentParty = { ...state.currentParty, name: updated.name };
+      }
+    }
+  }
 }
 
 export function applyTheme(theme) {

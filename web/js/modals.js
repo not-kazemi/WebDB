@@ -1,4 +1,4 @@
-import { escapeHtml, fieldTypeLabelHu, fieldTypeOptions, formatDateHu, formatNumberHu } from './format.js';
+import { escapeHtml, fieldTypeLabelHu, fieldTypeOptions, formatDateHu, formatDateTimeHu, formatNumberHu } from './format.js';
 
 const modalRoot = document.getElementById('modal-root');
 let activeCloseHandler = null;
@@ -120,18 +120,37 @@ function renderDynamicFieldInput(field, rawValue) {
   `;
 }
 
-export function openRecordModal({ fields, record = null, onSubmit }) {
+export function openRecordModal({ fields, record = null, onSubmit, onReloadRecord }) {
   const isEdit = Boolean(record);
   const fieldsHtml = fields
     .map((f) => renderDynamicFieldInput(f, record?.values?.[f.id]))
     .join('');
 
+  let auditHtml = '';
+  if (isEdit) {
+    const createdBy = record.createdBy || 'Ismeretlen';
+    const updatedBy = record.updatedBy || createdBy;
+    auditHtml = `
+      <div class="record-audit-meta">
+        <span><strong>Létrehozta:</strong> ${escapeHtml(createdBy)} (${escapeHtml(formatDateTimeHu(record.createdAt))})</span>
+        <span><strong>Utoljára módosította:</strong> ${escapeHtml(updatedBy)} (${escapeHtml(formatDateTimeHu(record.updatedAt))})</span>
+      </div>
+    `;
+  }
+
   const dialog = openModalShell({
     id: 'modal-record',
     title: isEdit ? 'Sor szerkesztése' : 'Új sor hozzáadása',
     bodyHtml: `
+      ${auditHtml}
       <form id="record-form" novalidate class="stack-form">
         ${fieldsHtml}
+        <div id="record-conflict-box" class="conflict-box hidden" role="alert">
+          <span id="record-conflict-text"></span>
+          <div>
+            <button id="reload-conflict-btn" type="button" class="btn btn-secondary btn-sm">Friss adatok betöltése</button>
+          </div>
+        </div>
         <div id="record-form-error" class="form-error hidden" role="alert"></div>
       </form>
     `,
@@ -146,11 +165,24 @@ export function openRecordModal({ fields, record = null, onSubmit }) {
 
   const form = dialog.querySelector('#record-form');
   const errBox = dialog.querySelector('#record-form-error');
+  const conflictBox = dialog.querySelector('#record-conflict-box');
+  const conflictText = dialog.querySelector('#record-conflict-text');
+  const reloadBtn = dialog.querySelector('#reload-conflict-btn');
   const saveBtn = dialog.querySelector('#record-save-btn');
+  let latestRecord = null;
+
+  reloadBtn.addEventListener('click', () => {
+    if (latestRecord && onReloadRecord) {
+      onReloadRecord(latestRecord);
+    } else {
+      closeModal();
+    }
+  });
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     errBox.classList.add('hidden');
+    conflictBox.classList.add('hidden');
 
     const values = {};
     for (const f of fields) {
@@ -191,9 +223,16 @@ export function openRecordModal({ fields, record = null, onSubmit }) {
 
     saveBtn.disabled = true;
     try {
-      await onSubmit(values);
+      await onSubmit(values, record?.updatedAt || null);
       closeModal();
     } catch (err) {
+      if (err.code === 'CONFLICT') {
+        latestRecord = err.data?.latestRecord || null;
+        conflictText.textContent = err.message || 'Ezt a sort közben a másik fél módosította.';
+        conflictBox.classList.remove('hidden');
+        saveBtn.disabled = false;
+        return;
+      }
       errBox.textContent = err.message || 'Nem sikerült menteni a sort.';
       errBox.classList.remove('hidden');
       saveBtn.disabled = false;
@@ -330,14 +369,14 @@ export function openFieldsManagerModal({
     const selectOptsText = editingField?.options ? editingField.options.join(', ') : '';
 
     container.innerHTML = `
-      <div style="display:flex; flex-direction:column; gap:18px;">
+      <div style="display:flex; flex-direction:column; gap:16px;">
         ${listHtml}
         <form id="field-editor-form" novalidate class="field-editor-box">
           <h3 class="field-editor-heading">${editingField ? `Mező szerkesztése: ${escapeHtml(editingField.name)}` : 'Új mező létrehozása'}</h3>
           <div class="field-grid-two">
             <div class="form-field">
               <label for="field-name-input">Mező neve</label>
-              <input id="field-name-input" type="text" maxlength="80" value="${escapeHtml(editingField?.name || '')}" placeholder="pl. Munka neve, Mennyiség, Határidő">
+              <input id="field-name-input" type="text" maxlength="80" value="${escapeHtml(editingField?.name || '')}" placeholder="pl. Név, Mennyiség, Határidő">
             </div>
             <div class="form-field">
               <label for="field-type-select">Mező típusa</label>
@@ -372,7 +411,6 @@ export function openFieldsManagerModal({
       </div>
     `;
 
-    // Bind list actions
     container.querySelectorAll('[data-action]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const action = btn.dataset.action;
@@ -417,7 +455,6 @@ export function openFieldsManagerModal({
       });
     });
 
-    // Bind form interactions
     const typeSelect = container.querySelector('#field-type-select');
     const optionsWrap = container.querySelector('#field-options-wrap');
     typeSelect.addEventListener('change', () => {
@@ -488,84 +525,186 @@ export function openFieldsManagerModal({
   return { refresh: render };
 }
 
-export function openChangePasscodeModal({ onSubmit }) {
+export function openPartiesAuthModal({ currentParty, parties, onSubmit }) {
+  const p1 = parties.find((p) => p.id === 'party1') || { id: 'party1', name: '1. fél', hasPasscode: true };
+  const p2 = parties.find((p) => p.id === 'party2') || null;
+  const p2InitiallyEnabled = Boolean(p2 && p2.hasPasscode);
+
   const dialog = openModalShell({
-    id: 'modal-passcode',
-    title: 'Jelszó módosítása',
+    id: 'modal-parties-auth',
+    title: 'Jelszavak és felek',
+    wide: true,
     bodyHtml: `
       <p class="info-banner" style="margin:0;">
-        A jelszó módosítása után <strong>minden csatlakozott számítógépen és böngészőben újra be kell jelentkezni</strong> az új jelszóval.
+        Jelenleg bejelentkezve: <strong>${escapeHtml(currentParty?.name || p1.name)}</strong>.
+        A jelszó módosítása, hozzáadása vagy törlése esetén <strong>minden csatlakozott eszközön újra be kell jelentkezni</strong>. A nevek átírása kijelentkeztetés nélkül történik.
       </p>
-      <form id="change-passcode-form" novalidate class="stack-form">
-        <div class="form-field">
-          <label for="current-passcode-input">Jelenlegi jelszó</label>
-          <div class="password-input-wrap">
-            <input id="current-passcode-input" type="password" autocomplete="current-password" placeholder="Adja meg a jelenlegi jelszót">
-            <button type="button" class="toggle-visibility-btn" data-target="current-passcode-input">Mutat</button>
+      <form id="parties-auth-form" novalidate class="stack-form">
+        <div class="party-setup-box">
+          <p class="party-box-title">1. fél</p>
+          <div class="form-field">
+            <label for="auth-party1-name">1. fél neve</label>
+            <input id="auth-party1-name" type="text" maxlength="50" value="${escapeHtml(p1.name)}">
+          </div>
+          <div class="field-grid-two">
+            <div class="form-field">
+              <label for="auth-party1-passcode">Új jelszó (opcionális)</label>
+              <div class="password-input-wrap">
+                <input id="auth-party1-passcode" type="password" autocomplete="new-password" placeholder="Üresen hagyva változatlan">
+                <button type="button" class="toggle-visibility-btn" data-target="auth-party1-passcode">Mutat</button>
+              </div>
+            </div>
+            <div class="form-field">
+              <label for="auth-party1-confirm">Megerősítés</label>
+              <div class="password-input-wrap">
+                <input id="auth-party1-confirm" type="password" autocomplete="new-password" placeholder="Új jelszó újra">
+                <button type="button" class="toggle-visibility-btn" data-target="auth-party1-confirm">Mutat</button>
+              </div>
+            </div>
           </div>
         </div>
-        <div class="form-field">
-          <label for="new-passcode-input">Új jelszó</label>
-          <div class="password-input-wrap">
-            <input id="new-passcode-input" type="password" autocomplete="new-password" placeholder="Legalább 4 karakter">
-            <button type="button" class="toggle-visibility-btn" data-target="new-passcode-input">Mutat</button>
+
+        <label class="checkbox-row" for="auth-party2-enabled">
+          <input id="auth-party2-enabled" type="checkbox" ${p2InitiallyEnabled ? 'checked' : ''}>
+          <span>Külön jelszó a 2. fél részére (változások követéséhez)</span>
+        </label>
+
+        <div id="auth-party2-fields" class="party-setup-box${p2InitiallyEnabled ? '' : ' hidden'}">
+          <p class="party-box-title">2. fél</p>
+          <div class="form-field">
+            <label for="auth-party2-name">2. fél neve</label>
+            <input id="auth-party2-name" type="text" maxlength="50" value="${escapeHtml(p2?.name || '2. fél')}">
+          </div>
+          <div class="field-grid-two">
+            <div class="form-field">
+              <label for="auth-party2-passcode">${p2InitiallyEnabled ? 'Új jelszó (opcionális)' : '2. fél jelszava'}</label>
+              <div class="password-input-wrap">
+                <input id="auth-party2-passcode" type="password" autocomplete="new-password" placeholder="${p2InitiallyEnabled ? 'Üresen hagyva változatlan' : 'Legalább 4 karakter'}">
+                <button type="button" class="toggle-visibility-btn" data-target="auth-party2-passcode">Mutat</button>
+              </div>
+            </div>
+            <div class="form-field">
+              <label for="auth-party2-confirm">Megerősítés</label>
+              <div class="password-input-wrap">
+                <input id="auth-party2-confirm" type="password" autocomplete="new-password" placeholder="Jelszó újra">
+                <button type="button" class="toggle-visibility-btn" data-target="auth-party2-confirm">Mutat</button>
+              </div>
+            </div>
           </div>
         </div>
-        <div class="form-field">
-          <label for="new-passcode-confirm">Új jelszó megerősítése</label>
+
+        <div id="auth-current-wrap" class="form-field">
+          <label for="auth-current-passcode">Jelenlegi jelszó</label>
           <div class="password-input-wrap">
-            <input id="new-passcode-confirm" type="password" autocomplete="new-password" placeholder="Írja be újra az új jelszót">
-            <button type="button" class="toggle-visibility-btn" data-target="new-passcode-confirm">Mutat</button>
+            <input id="auth-current-passcode" type="password" autocomplete="current-password" placeholder="Csak jelszó módosításához kötelező">
+            <button type="button" class="toggle-visibility-btn" data-target="auth-current-passcode">Mutat</button>
           </div>
         </div>
-        <div id="passcode-form-error" class="form-error hidden" role="alert"></div>
+
+        <div id="parties-auth-error" class="form-error hidden" role="alert"></div>
       </form>
     `,
     footerHtml: `
       <button type="button" class="btn btn-secondary" data-modal-close>Mégse</button>
-      <button id="save-passcode-btn" type="submit" form="change-passcode-form" class="btn btn-primary">
-        Jelszó módosítása
+      <button id="save-parties-auth-btn" type="submit" form="parties-auth-form" class="btn btn-primary">
+        Beállítások mentése
       </button>
     `,
-    focusSelector: '#current-passcode-input',
+    focusSelector: '#auth-party1-name',
   });
 
   wirePasswordToggles(dialog);
 
-  const form = dialog.querySelector('#change-passcode-form');
-  const errBox = dialog.querySelector('#passcode-form-error');
-  const saveBtn = dialog.querySelector('#save-passcode-btn');
+  const p2Toggle = dialog.querySelector('#auth-party2-enabled');
+  const p2Fields = dialog.querySelector('#auth-party2-fields');
+  p2Toggle.addEventListener('change', () => {
+    p2Fields.classList.toggle('hidden', !p2Toggle.checked);
+  });
+
+  const form = dialog.querySelector('#parties-auth-form');
+  const errBox = dialog.querySelector('#parties-auth-error');
+  const saveBtn = dialog.querySelector('#save-parties-auth-btn');
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     errBox.classList.add('hidden');
 
-    const currentPasscode = dialog.querySelector('#current-passcode-input').value;
-    const newPasscode = dialog.querySelector('#new-passcode-input').value;
-    const confirmPasscode = dialog.querySelector('#new-passcode-confirm').value;
+    const party1Name = dialog.querySelector('#auth-party1-name').value.trim();
+    const party1NewPasscode = dialog.querySelector('#auth-party1-passcode').value;
+    const party1Confirm = dialog.querySelector('#auth-party1-confirm').value;
 
-    if (!currentPasscode) {
-      errBox.textContent = 'Adja meg a jelenlegi jelszót.';
+    const party2Enabled = p2Toggle.checked;
+    const party2Name = dialog.querySelector('#auth-party2-name').value.trim();
+    const party2NewPasscode = dialog.querySelector('#auth-party2-passcode').value;
+    const party2Confirm = dialog.querySelector('#auth-party2-confirm').value;
+
+    const currentPasscode = dialog.querySelector('#auth-current-passcode').value;
+
+    if (!party1Name) {
+      errBox.textContent = 'Az 1. fél neve nem lehet üres.';
       errBox.classList.remove('hidden');
       return;
     }
-    if (Array.from(newPasscode).length < 4) {
-      errBox.textContent = 'Az új jelszónak legalább 4 karakter hosszúnak kell lennie.';
+    if (party2Enabled && !party2Name) {
+      errBox.textContent = 'A 2. fél neve nem lehet üres.';
       errBox.classList.remove('hidden');
       return;
     }
-    if (newPasscode !== confirmPasscode) {
-      errBox.textContent = 'A két új jelszó nem egyezik meg.';
+    if (party2Enabled && party1Name.toLowerCase() === party2Name.toLowerCase()) {
+      errBox.textContent = 'A két fél neve nem lehet azonos.';
       errBox.classList.remove('hidden');
+      return;
+    }
+
+    if (party1NewPasscode) {
+      if (Array.from(party1NewPasscode).length < 4) {
+        errBox.textContent = 'Az 1. fél új jelszavának legalább 4 karakter hosszúnak kell lennie.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+      if (party1NewPasscode !== party1Confirm) {
+        errBox.textContent = 'Az 1. fél új jelszavai nem egyeznek meg.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+    }
+
+    const addingParty2 = party2Enabled && !p2InitiallyEnabled;
+    if (party2Enabled && (addingParty2 || party2NewPasscode)) {
+      if (Array.from(party2NewPasscode).length < 4) {
+        errBox.textContent = 'A 2. fél jelszavának legalább 4 karakter hosszúnak kell lennie.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+      if (party2NewPasscode !== party2Confirm) {
+        errBox.textContent = 'A 2. fél jelszavai nem egyeznek meg.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+    }
+
+    const removingParty2 = !party2Enabled && p2InitiallyEnabled;
+    const passcodesChanged = Boolean(party1NewPasscode) || Boolean(party2Enabled && party2NewPasscode) || addingParty2 || removingParty2;
+    if (passcodesChanged && !currentPasscode) {
+      errBox.textContent = 'Jelszó módosításához adja meg a jelenlegi jelszavát.';
+      errBox.classList.remove('hidden');
+      dialog.querySelector('#auth-current-passcode').focus();
       return;
     }
 
     saveBtn.disabled = true;
     try {
-      await onSubmit(currentPasscode, newPasscode);
+      await onSubmit({
+        currentPasscode,
+        party1Name,
+        party1NewPasscode,
+        party2Enabled,
+        party2Name,
+        party2NewPasscode: party2Enabled ? party2NewPasscode : '',
+      });
       closeModal();
     } catch (err) {
-      errBox.textContent = err.message || 'Nem sikerült módosítani a jelszót.';
+      errBox.textContent = err.message || 'Nem sikerült menteni a beállításokat.';
       errBox.classList.remove('hidden');
       saveBtn.disabled = false;
     }
@@ -594,7 +733,7 @@ export function openNetworkInfoModal({ info, onCopied }) {
     wide: true,
     bodyHtml: `
       <div class="form-field">
-        <span class="field-label">Munkahelyi Wi-Fi / helyi hálózat</span>
+        <span class="field-label">Helyi hálózat (Wi-Fi / LAN)</span>
         <p class="form-hint">Ezeket a címeket nyissa meg a többi számítógépen vagy telefonon ugyanazon a Wi-Fi hálózaton.</p>
         <div class="url-box-list">
           ${lanList.length > 0 ? renderUrlRows(lanList) : '<p class="muted-text">Nem észlelhető aktív helyi Wi-Fi/LAN cím.</p>'}
@@ -606,12 +745,12 @@ export function openNetworkInfoModal({ info, onCopied }) {
           ? `
         <div class="form-field">
           <span class="field-label">Tailscale távoli elérés</span>
-          <p class="form-hint">A beszállító gépéről ezen a titkosított címen érhető el az adatbázis.</p>
+          <p class="form-hint">A másik fél távoli gépéről ezen a titkosított címen érhető el az adatbázis.</p>
           <div class="url-box-list">${renderUrlRows(tsList)}</div>
         </div>`
           : `
         <p class="delete-backup-note">
-          <strong>Tipp a beszállító csatlakoztatásához:</strong> A távoli, más hálózaton lévő géphez a teljesen ingyenes <strong>Tailscale</strong> ajánlott — a lépésről lépésre szóló magyar útmutatót megtalálja a <strong>HASZNALAT.md</strong> fájlban.
+          <strong>Tipp a távoli fél csatlakoztatásához:</strong> Külön hálózaton lévő géphez a teljesen ingyenes <strong>Tailscale</strong> ajánlott — a lépésről lépésre szóló magyar útmutatót megtalálja a <strong>HASZNALAT.md</strong> fájlban.
         </p>`
       }
 
@@ -625,6 +764,7 @@ export function openNetworkInfoModal({ info, onCopied }) {
         <div class="delete-preview">
           <div><strong>Adatbázis mappa:</strong> <span class="url-code">${escapeHtml(info.dataDir)}</span></div>
           <div><strong>Biztonsági mentések:</strong> <span class="url-code">${escapeHtml(info.backupDir)}</span></div>
+          ${info.dailyBackupDir ? `<div><strong>Napi pillanatképek:</strong> <span class="url-code">${escapeHtml(info.dailyBackupDir)}</span></div>` : ''}
           <div><strong>Aktív munkamenetek:</strong> ${escapeHtml(info.activeSessions)}</div>
         </div>
       </div>
@@ -655,7 +795,7 @@ export function openRenameAppModal({ currentName, onSubmit }) {
       <form id="rename-app-form" novalidate class="stack-form">
         <div class="form-field">
           <label for="rename-app-input">Új név</label>
-          <input id="rename-app-input" type="text" maxlength="80" value="${escapeHtml(currentName || '')}" placeholder="pl. Műhely nyilvántartás">
+          <input id="rename-app-input" type="text" maxlength="80" value="${escapeHtml(currentName || '')}" placeholder="pl. Közös nyilvántartás">
           <p class="form-hint">A módosítás minden csatlakozott eszközön azonnal megjelenik.</p>
         </div>
         <div id="rename-app-error" class="form-error hidden" role="alert"></div>

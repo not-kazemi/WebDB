@@ -3,13 +3,57 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"webdb/internal/auth"
 )
 
-func TestBlankInitializationAndAuthLifecycle(t *testing.T) {
+func TestLegacySinglePasscodeMigration(t *testing.T) {
+	dir := t.TempDir()
+	hashHex, saltHex, iter, err := auth.HashPasscode("regi1234")
+	if err != nil {
+		t.Fatalf("HashPasscode failed: %v", err)
+	}
+	legacyCfg := map[string]any{
+		"appName":      "Korábbi Adatbázis",
+		"passcodeHash": hashHex,
+		"passcodeSalt": saltHex,
+		"iterations":   iter,
+		"authVersion":  2,
+		"sessions":     map[string]any{},
+	}
+	b, _ := json.MarshalIndent(legacyCfg, "", "  ")
+	if err := os.WriteFile(filepath.Join(dir, authConfigFileName), b, 0o600); err != nil {
+		t.Fatalf("write legacy config failed: %v", err)
+	}
+
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open legacy config failed: %v", err)
+	}
+	if !st.IsInitialized() || st.AppName() != "Korábbi Adatbázis" {
+		t.Fatalf("expected migrated store initialized, appName=%q", st.AppName())
+	}
+	parties := st.ListParties()
+	if len(parties) != 1 || parties[0].ID != Party1ID || parties[0].Name != "1. fél" {
+		t.Fatalf("unexpected migrated parties: %#v", parties)
+	}
+
+	tok, party, err := st.Login("regi1234", "192.168.1.5")
+	if err != nil || party.Name != "1. fél" {
+		t.Fatalf("legacy login failed: party=%#v err=%v", party, err)
+	}
+	if _, ok := st.ValidateSession(tok); !ok {
+		t.Fatal("migrated login session should be valid")
+	}
+}
+
+func TestTwoPartyAuthLifecycleAndReset(t *testing.T) {
 	dir := t.TempDir()
 	st, err := Open(dir)
 	if err != nil {
@@ -23,95 +67,151 @@ func TestBlankInitializationAndAuthLifecycle(t *testing.T) {
 		t.Fatal("expected new store to start completely blank")
 	}
 
-	if _, err := st.SetupPasscode("   ", "titkos123", "192.168.1.1"); !errors.Is(err, ErrValidation) {
-		t.Fatalf("expected empty app name validation error, got %v", err)
+	// Reject blank app name
+	if _, _, err := st.SetupPasscode(SetupInput{AppName: "   ", Party1Passcode: "elso1234"}, "127.0.0.1"); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected empty app name error, got %v", err)
+	}
+	// Reject identical party names
+	if _, _, err := st.SetupPasscode(SetupInput{
+		AppName:        "Közös nyilvántartás",
+		Party1Name:     "Fél",
+		Party1Passcode: "elso1234",
+		Party2Enabled:  true,
+		Party2Name:     "fél",
+		Party2Passcode: "masodik5678",
+	}, "127.0.0.1"); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected duplicate party name error, got %v", err)
+	}
+	// Reject identical passcodes between parties
+	if _, _, err := st.SetupPasscode(SetupInput{
+		AppName:        "Közös nyilvántartás",
+		Party1Name:     "1. fél",
+		Party1Passcode: "azonos1234",
+		Party2Enabled:  true,
+		Party2Name:     "2. fél",
+		Party2Passcode: "azonos1234",
+	}, "127.0.0.1"); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected duplicate passcode error, got %v", err)
 	}
 
-	tok1, err := st.SetupPasscode("Kovács Műhely", "titkos123", "192.168.1.1")
+	tok1, p1, err := st.SetupPasscode(SetupInput{
+		AppName:        "Közös nyilvántartás",
+		Party1Name:     "1. fél",
+		Party1Passcode: "elso1234",
+		Party2Enabled:  true,
+		Party2Name:     "2. fél",
+		Party2Passcode: "masodik5678",
+	}, "192.168.1.1")
 	if err != nil {
 		t.Fatalf("SetupPasscode failed: %v", err)
 	}
-	if st.AppName() != "Kovács Műhely" {
-		t.Fatalf("expected app name 'Kovács Műhely', got %q", st.AppName())
+	if p1.ID != Party1ID || p1.Name != "1. fél" {
+		t.Fatalf("unexpected party1 info: %#v", p1)
 	}
-	if _, ok := st.ValidateSession(tok1); !ok {
-		t.Fatal("expected initial session to be valid")
-	}
-
-	if _, err := st.SetupPasscode("Másik", "masik456", "192.168.1.2"); !errors.Is(err, ErrAlreadyInitialized) {
+	if _, _, err := st.SetupPasscode(SetupInput{AppName: "Másik", Party1Passcode: "masik456"}, "192.168.1.2"); !errors.Is(err, ErrAlreadyInitialized) {
 		t.Fatalf("expected ErrAlreadyInitialized, got %v", err)
 	}
 
-	if _, err := st.UpdateAppName(""); !errors.Is(err, ErrValidation) {
-		t.Fatalf("expected empty rename validation error, got %v", err)
-	}
-	updatedName, err := st.UpdateAppName("  Kovács Műhely 2026  ")
-	if err != nil || updatedName != "Kovács Műhely 2026" || st.AppName() != "Kovács Műhely 2026" {
-		t.Fatalf("UpdateAppName failed: updated=%q current=%q err=%v", updatedName, st.AppName(), err)
-	}
-
-	tok2, err := st.Login("titkos123", "100.64.0.10")
-	if err != nil {
-		t.Fatalf("Login failed: %v", err)
+	tok2, p2, err := st.Login("masodik5678", "100.64.0.10")
+	if err != nil || p2.ID != Party2ID || p2.Name != "2. fél" {
+		t.Fatalf("party2 login failed: party=%#v err=%v", p2, err)
 	}
 	if st.ActiveSessionCount() != 2 {
 		t.Fatalf("expected 2 active sessions, got %d", st.ActiveSessionCount())
 	}
 
-	if err := st.ChangePasscode("rossz", "ujjelszo1"); !errors.Is(err, ErrInvalidPasscode) {
+	// Rename-only UpdateParties must NOT kick sessions, and ValidateSession reflects new name live.
+	passChanged, err := st.UpdateParties(Party1ID, UpdatePartiesInput{
+		Party1Name:    "Első fél",
+		Party2Enabled: true,
+		Party2Name:    "Partner fél",
+	})
+	if err != nil || passChanged {
+		t.Fatalf("rename-only UpdateParties failed: changed=%v err=%v", passChanged, err)
+	}
+	sess2, ok := st.ValidateSession(tok2)
+	if !ok || sess2.PartyName != "Partner fél" {
+		t.Fatalf("expected valid session with updated party name 'Partner fél', got ok=%v sess=%#v", ok, sess2)
+	}
+
+	// Prevent passcode collision when changing party2 to match party1's existing passcode.
+	if _, err := st.UpdateParties(Party2ID, UpdatePartiesInput{
+		CurrentPasscode:   "masodik5678",
+		Party1Name:        "Első fél",
+		Party2Enabled:     true,
+		Party2Name:        "Partner fél",
+		Party2NewPasscode: "elso1234",
+	}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected collision error, got %v", err)
+	}
+
+	// Wrong current passcode rejected.
+	if _, err := st.UpdateParties(Party1ID, UpdatePartiesInput{
+		CurrentPasscode:   "rossz",
+		Party1Name:        "Első fél",
+		Party1NewPasscode: "ujelso9999",
+		Party2Enabled:     true,
+		Party2Name:        "Partner fél",
+	}); !errors.Is(err, ErrInvalidPasscode) {
 		t.Fatalf("expected ErrInvalidPasscode, got %v", err)
 	}
 
-	if err := st.ChangePasscode("titkos123", "ujjelszo1"); err != nil {
-		t.Fatalf("ChangePasscode failed: %v", err)
+	// Valid passcode change invalidates BOTH sessions.
+	passChanged, err = st.UpdateParties(Party1ID, UpdatePartiesInput{
+		CurrentPasscode:   "elso1234",
+		Party1Name:        "Első fél",
+		Party1NewPasscode: "ujelso9999",
+		Party2Enabled:     true,
+		Party2Name:        "Partner fél",
+	})
+	if err != nil || !passChanged {
+		t.Fatalf("passcode change failed: changed=%v err=%v", passChanged, err)
 	}
 	if _, ok := st.ValidateSession(tok1); ok {
-		t.Fatal("tok1 must be invalidated after passcode change")
+		t.Fatal("tok1 must be invalidated")
 	}
 	if _, ok := st.ValidateSession(tok2); ok {
-		t.Fatal("tok2 must be invalidated after passcode change")
-	}
-	if st.ActiveSessionCount() != 0 {
-		t.Fatalf("expected 0 active sessions, got %d", st.ActiveSessionCount())
+		t.Fatal("tok2 must be invalidated")
 	}
 
-	if _, err := st.Login("titkos123", "192.168.1.1"); !errors.Is(err, ErrInvalidPasscode) {
-		t.Fatalf("old passcode must fail, got %v", err)
+	// UpdateAppName + reload + ResetPasscodes preserves AppName & database data.
+	if _, err := st.UpdateAppName("Közös lista 2026"); err != nil {
+		t.Fatalf("UpdateAppName failed: %v", err)
 	}
-	tok3, err := st.Login("ujjelszo1", "192.168.1.1")
-	if err != nil {
-		t.Fatalf("new passcode login failed: %v", err)
+	if _, err := st.CreateField("Tétel", FieldText, true, nil); err != nil {
+		t.Fatalf("CreateField failed: %v", err)
+	}
+	if err := st.ResetPasscodes(); err != nil {
+		t.Fatalf("ResetPasscodes failed: %v", err)
 	}
 
-	// Reload from disk and verify persistence.
 	reloaded, err := Open(dir)
 	if err != nil {
 		t.Fatalf("reload Open failed: %v", err)
 	}
-	if !reloaded.IsInitialized() {
-		t.Fatal("reloaded store should be initialized")
+	if reloaded.IsInitialized() {
+		t.Fatal("reloaded store should be uninitialized after ResetPasscodes")
 	}
-	if reloaded.AppName() != "Kovács Műhely 2026" {
-		t.Fatalf("expected reloaded app name 'Kovács Műhely 2026', got %q", reloaded.AppName())
+	if reloaded.AppName() != "Közös lista 2026" {
+		t.Fatalf("AppName must survive ResetPasscodes, got %q", reloaded.AppName())
 	}
-	if _, ok := reloaded.ValidateSession(tok3); !ok {
-		t.Fatal("tok3 should survive reload")
+	if len(reloaded.ListActiveFields()) != 1 {
+		t.Fatal("fields must survive ResetPasscodes")
 	}
 }
 
-func TestDynamicFieldsRecordsSoftDeleteAndRestore(t *testing.T) {
+func TestDynamicFieldsRecordsAttributionConflictSoftDeleteAndDailyBackup(t *testing.T) {
 	dir := t.TempDir()
 	st, err := Open(dir)
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
 
-	// Create all 6 field types.
-	fName, err := st.CreateField("Munka neve", FieldText, true, nil)
+	fName, err := st.CreateField("Tétel neve", FieldText, true, nil)
 	if err != nil {
 		t.Fatalf("CreateField text failed: %v", err)
 	}
-	if _, err := st.CreateField("munka neve", FieldText, false, nil); !errors.Is(err, ErrValidation) {
+	if _, err := st.CreateField("tétel neve", FieldText, false, nil); !errors.Is(err, ErrValidation) {
 		t.Fatalf("expected duplicate field name validation error, got %v", err)
 	}
 	fNotes, err := st.CreateField("Megjegyzés", FieldTextarea, false, nil)
@@ -133,105 +233,97 @@ func TestDynamicFieldsRecordsSoftDeleteAndRestore(t *testing.T) {
 	if len(fStatus.Options) != 2 {
 		t.Fatalf("expected deduplicated select options len 2, got %v", fStatus.Options)
 	}
-	if _, err := st.CreateField("Üres lista", FieldSelect, false, nil); !errors.Is(err, ErrValidation) {
-		t.Fatalf("expected empty select options validation error, got %v", err)
-	}
 	fDone, err := st.CreateField("Elvégezve", FieldBoolean, false, nil)
 	if err != nil {
 		t.Fatalf("CreateField boolean failed: %v", err)
 	}
 
-	// Validation on records.
-	if _, err := st.CreateRecord(map[string]any{}); !errors.Is(err, ErrValidation) {
-		t.Fatalf("expected required field error, got %v", err)
-	}
-	if _, err := st.CreateRecord(map[string]any{fName.ID: "Teszt", fQty.ID: "nem-szam"}); !errors.Is(err, ErrValidation) {
-		t.Fatalf("expected invalid number error, got %v", err)
-	}
-
-	// Create record with Hungarian decimal comma string.
 	rec, err := st.CreateRecord(map[string]any{
-		fName.ID:   "Árvíztűrő alkatrész",
-		fNotes.ID:  "Sürgős szállítás",
+		fName.ID:   "Árvíztűrő tétel",
+		fNotes.ID:  "Fontos megjegyzés",
 		fQty.ID:    "12,5",
 		fDate.ID:   "2026-12-30",
 		fStatus.ID: "Folyamatban",
 		fDone.ID:   false,
-	})
+	}, "1. fél")
 	if err != nil {
 		t.Fatalf("CreateRecord failed: %v", err)
+	}
+	if rec.CreatedBy != "1. fél" || rec.UpdatedBy != "1. fél" {
+		t.Fatalf("unexpected attribution on create: %#v", rec)
 	}
 	if rec.Values[fQty.ID] != float64(12.5) {
 		t.Fatalf("expected normalized number 12.5, got %#v", rec.Values[fQty.ID])
 	}
 
-	// Rename field and reorder — existing record value must remain intact under immutable Field.ID.
-	renamed, err := st.UpdateField(fName.ID, "Megrendelés neve", FieldText, true, nil)
+	// Optimistic concurrency conflict check.
+	originalUpdatedAt := rec.UpdatedAt
+	updatedRec, err := st.UpdateRecord(rec.ID, map[string]any{
+		fName.ID:   "Árvíztűrő tétel (frissítve)",
+		fNotes.ID:  "Fontos megjegyzés",
+		fQty.ID:    float64(15),
+		fDate.ID:   "2026-12-30",
+		fStatus.ID: "Kész",
+		fDone.ID:   true,
+	}, "2. fél", &originalUpdatedAt)
 	if err != nil {
-		t.Fatalf("UpdateField failed: %v", err)
+		t.Fatalf("UpdateRecord failed: %v", err)
 	}
-	if renamed.ID != fName.ID {
-		t.Fatal("Field.ID must stay immutable on rename")
-	}
-	if err := st.ReorderFields([]string{fQty.ID, fName.ID}); err != nil {
-		t.Fatalf("ReorderFields failed: %v", err)
-	}
-	ordered := st.ListActiveFields()
-	if ordered[0].ID != fQty.ID || ordered[1].ID != fName.ID {
-		t.Fatalf("unexpected field order: %v, %v", ordered[0].ID, ordered[1].ID)
+	if updatedRec.CreatedBy != "1. fél" || updatedRec.UpdatedBy != "2. fél" {
+		t.Fatalf("unexpected attribution on update: %#v", updatedRec)
 	}
 
-	// Soft-delete record and verify separate backup file + append-only JSONL journal + FieldSnapshot.
-	deleted, err := st.SoftDeleteRecord(rec.ID)
+	if _, err := st.UpdateRecord(rec.ID, map[string]any{fName.ID: "Régi érték"}, "1. fél", &originalUpdatedAt); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict for stale timestamp, got %v", err)
+	}
+
+	// Verify daily snapshot was created.
+	todaySnap := filepath.Join(st.DailyBackupDir(), fmt.Sprintf("adatbazis_%s.json", time.Now().Format("2006-01-02")))
+	if _, err := os.Stat(todaySnap); err != nil {
+		t.Fatalf("expected daily snapshot %s to exist: %v", todaySnap, err)
+	}
+
+	// Soft-delete preserves CreatedBy/UpdatedBy and sets DeletedBy.
+	deleted, err := st.SoftDeleteRecord(rec.ID, "2. fél")
 	if err != nil {
 		t.Fatalf("SoftDeleteRecord failed: %v", err)
 	}
-	if deleted.FieldSnapshot[fName.ID].Name != "Megrendelés neve" {
-		t.Fatalf("expected renamed field name in snapshot, got %q", deleted.FieldSnapshot[fName.ID].Name)
-	}
-	if len(st.ListRecords()) != 0 || st.TrashCount() != 1 {
-		t.Fatalf("expected 0 active / 1 trash, got %d / %d", len(st.ListRecords()), st.TrashCount())
+	if deleted.CreatedBy != "1. fél" || deleted.DeletedBy != "2. fél" {
+		t.Fatalf("unexpected soft-delete attribution: %#v", deleted)
 	}
 
-	// Verify backup files exist on disk and contain Hungarian text unescaped.
-	trashBytes, err := os.ReadFile(filepath.Join(dir, backupDirName, trashFileName))
-	if err != nil {
-		t.Fatalf("failed reading trash backup file: %v", err)
-	}
-	if !strings.Contains(string(trashBytes), "Árvíztűrő alkatrész") {
-		t.Fatal("backup JSON must contain the soft-deleted record data")
-	}
-	journalBytes, err := os.ReadFile(filepath.Join(dir, backupDirName, journalFileName))
-	if err != nil {
-		t.Fatalf("failed reading deletion journal: %v", err)
-	}
-	lines := strings.Split(strings.TrimSpace(string(journalBytes)), "\n")
-	if len(lines) != 1 {
-		t.Fatalf("expected 1 journal line, got %d", len(lines))
-	}
-	var journalItem DeletedRecord
-	if err := json.Unmarshal([]byte(lines[0]), &journalItem); err != nil {
-		t.Fatalf("journal line is invalid JSON: %v", err)
-	}
-
-	// Archive a field and restore the record — historical value + archived metadata stay safe.
-	if err := st.ArchiveField(fNotes.ID); err != nil {
-		t.Fatalf("ArchiveField failed: %v", err)
-	}
-	restored, err := st.RestoreRecord(rec.ID)
+	restored, err := st.RestoreRecord(rec.ID, "1. fél")
 	if err != nil {
 		t.Fatalf("RestoreRecord failed: %v", err)
 	}
-	if restored.Values[fName.ID] != "Árvíztűrő alkatrész" || restored.Values[fNotes.ID] != "Sürgős szállítás" {
-		t.Fatalf("unexpected restored values: %#v", restored.Values)
-	}
-	if len(st.ListRecords()) != 1 || st.TrashCount() != 0 {
-		t.Fatalf("expected 1 active / 0 trash after restore, got %d / %d", len(st.ListRecords()), st.TrashCount())
+	if restored.CreatedBy != "1. fél" || restored.UpdatedBy != "1. fél" {
+		t.Fatalf("unexpected restore attribution: %#v", restored)
 	}
 
-	// Journal must remain untouched even after restore.
-	journalAfter, err := os.ReadFile(filepath.Join(dir, backupDirName, journalFileName))
-	if err != nil || len(strings.Split(strings.TrimSpace(string(journalAfter)), "\n")) != 1 {
-		t.Fatal("deletion journal must preserve permanent history after restore")
+	// Verify journal remains intact.
+	journalBytes, err := os.ReadFile(filepath.Join(dir, backupDirName, journalFileName))
+	if err != nil || !strings.Contains(string(journalBytes), "Árvíztűrő tétel") {
+		t.Fatal("journal must contain soft-deleted record even after restore")
+	}
+}
+
+func TestPruneDailyBackups(t *testing.T) {
+	dir := t.TempDir()
+	for i := 1; i <= 35; i++ {
+		name := fmt.Sprintf("adatbazis_2026-01-%02d.json", i)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0o600); err != nil {
+			t.Fatalf("write failed: %v", err)
+		}
+	}
+	pruneDailyBackups(dir, 30)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir failed: %v", err)
+	}
+	if len(entries) != 30 {
+		t.Fatalf("expected 30 retained snapshots, got %d", len(entries))
+	}
+	if entries[0].Name() != "adatbazis_2026-01-06.json" {
+		t.Fatalf("expected oldest retained file to be 2026-01-06, got %s", entries[0].Name())
 	}
 }

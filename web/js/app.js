@@ -2,15 +2,15 @@ import { api, connectEvents, setUnauthorizedHandler } from './api.js';
 import { escapeHtml, formatDateHu, formatDateTimeHu, formatNumberHu } from './format.js';
 import {
   closeModal,
-  openChangePasscodeModal,
   openDeleteConfirmModal,
   openFieldsManagerModal,
   openNetworkInfoModal,
+  openPartiesAuthModal,
   openRecordModal,
   openRenameAppModal,
 } from './modals.js';
 import { sortRecords } from './sort.js';
-import { applyTheme, resetSortIfFieldMissing, setAppName, setSortConfig, state, toggleTheme } from './state.js';
+import { applyTheme, resetSortIfFieldMissing, setAppName, setPartyState, setSortConfig, state, toggleTheme } from './state.js';
 
 const SUN_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
 const MOON_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>`;
@@ -28,8 +28,14 @@ const els = {
 
   setupForm: document.getElementById('setup-form'),
   setupAppName: document.getElementById('setup-app-name'),
-  setupPasscode: document.getElementById('setup-passcode'),
-  setupPasscodeConfirm: document.getElementById('setup-passcode-confirm'),
+  setupParty1Name: document.getElementById('setup-party1-name'),
+  setupParty1Passcode: document.getElementById('setup-party1-passcode'),
+  setupParty1Confirm: document.getElementById('setup-party1-confirm'),
+  setupParty2Enabled: document.getElementById('setup-party2-enabled'),
+  setupParty2Fields: document.getElementById('setup-party2-fields'),
+  setupParty2Name: document.getElementById('setup-party2-name'),
+  setupParty2Passcode: document.getElementById('setup-party2-passcode'),
+  setupParty2Confirm: document.getElementById('setup-party2-confirm'),
   setupError: document.getElementById('setup-error'),
   setupSubmitBtn: document.getElementById('setup-submit-btn'),
   setupThemeToggle: document.getElementById('setup-theme-toggle'),
@@ -54,13 +60,18 @@ const els = {
 
   settingsMenuBtn: document.getElementById('settings-menu-btn'),
   settingsDropdown: document.getElementById('settings-dropdown'),
+  settingsPartyCaption: document.getElementById('settings-party-caption'),
   menuRenameApp: document.getElementById('menu-rename-app'),
-  menuChangePasscode: document.getElementById('menu-change-passcode'),
+  menuManageAuth: document.getElementById('menu-manage-auth'),
+  menuExportCsv: document.getElementById('menu-export-csv'),
   menuNetworkInfo: document.getElementById('menu-network-info'),
   menuLogout: document.getElementById('menu-logout'),
 
   recordsView: document.getElementById('records-view'),
   recordsMeta: document.getElementById('records-meta'),
+  searchWrap: document.getElementById('search-wrap'),
+  searchInput: document.getElementById('search-input'),
+  searchClearBtn: document.getElementById('search-clear-btn'),
   addRecordBtn: document.getElementById('add-record-btn'),
   sortByBtn: document.getElementById('sort-by-btn'),
   sortByLabel: document.getElementById('sort-by-label'),
@@ -73,8 +84,10 @@ const els = {
 
   recordsEmptyFields: document.getElementById('records-empty-fields'),
   recordsEmptyRows: document.getElementById('records-empty-rows'),
+  recordsEmptySearch: document.getElementById('records-empty-search'),
   emptyCreateFieldBtn: document.getElementById('empty-create-field-btn'),
   emptyAddRecordBtn: document.getElementById('empty-add-record-btn'),
+  clearSearchEmptyBtn: document.getElementById('clear-search-empty-btn'),
   recordsTableWrap: document.getElementById('records-table-wrap'),
   recordsThead: document.getElementById('records-thead'),
   recordsTbody: document.getElementById('records-tbody'),
@@ -90,6 +103,33 @@ const els = {
 
 let disconnectEvents = null;
 let fieldsManagerHandle = null;
+
+function normalizeForSearch(value) {
+  return String(value ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '');
+}
+
+function recordMatchesSearch(record, fields, normalizedQuery) {
+  if (!normalizedQuery) return true;
+  for (const f of fields) {
+    const val = record.values?.[f.id];
+    if (val === null || val === undefined || val === '') continue;
+    if (f.type === 'boolean') {
+      if (normalizeForSearch(val ? 'Igen' : 'Nem').includes(normalizedQuery)) return true;
+    } else if (f.type === 'number') {
+      if (normalizeForSearch(val).includes(normalizedQuery) || normalizeForSearch(formatNumberHu(val)).includes(normalizedQuery)) return true;
+    } else if (f.type === 'date') {
+      if (normalizeForSearch(val).includes(normalizedQuery) || normalizeForSearch(formatDateHu(val)).includes(normalizedQuery)) return true;
+    } else if (normalizeForSearch(val).includes(normalizedQuery)) {
+      return true;
+    }
+  }
+  if (record.createdBy && normalizeForSearch(record.createdBy).includes(normalizedQuery)) return true;
+  if (record.updatedBy && normalizeForSearch(record.updatedBy).includes(normalizedQuery)) return true;
+  return false;
+}
 
 function showToast(message, type = 'default') {
   const toast = document.createElement('div');
@@ -110,6 +150,16 @@ function updateAppNameUI() {
   els.headerBrandName.textContent = name;
   els.pageHeading.textContent = name;
   els.setupBrandName.textContent = state.appName || 'Új adatbázis';
+}
+
+function updatePartyUI() {
+  const partyName = state.currentParty?.name || '';
+  if (partyName) {
+    els.settingsPartyCaption.textContent = `Bejelentkezve: ${partyName}`;
+    els.settingsPartyCaption.classList.remove('hidden');
+  } else {
+    els.settingsPartyCaption.classList.add('hidden');
+  }
 }
 
 function updateThemeUI() {
@@ -140,6 +190,10 @@ function showScreen(screenName) {
 
   if (screenName === 'setup') {
     els.setupScreen.classList.remove('hidden');
+    if (state.appName && !els.setupAppName.value) {
+      els.setupAppName.value = state.appName;
+      els.setupBrandName.textContent = state.appName;
+    }
     requestAnimationFrame(() => els.setupAppName.focus());
   } else if (screenName === 'login') {
     els.loginScreen.classList.remove('hidden');
@@ -170,6 +224,10 @@ function forceLogoutToLogin(message = '') {
   state.records = [];
   state.trashItems = [];
   state.trashCount = 0;
+  state.searchQuery = '';
+  els.searchInput.value = '';
+  setPartyState(null, []);
+  updatePartyUI();
   state.authBannerMessage = message;
   if (state.authStatus.initialized) {
     showScreen('login');
@@ -281,14 +339,27 @@ function renderCell(field, value) {
 
 function renderRecordsView() {
   const fieldCount = state.fields.length;
-  const recordCount = state.records.length;
-  els.recordsMeta.textContent = `${recordCount} sor · ${fieldCount} mező`;
+  const totalCount = state.records.length;
+  const normalizedQuery = normalizeForSearch(state.searchQuery.trim());
+  const filtered = normalizedQuery
+    ? state.records.filter((r) => recordMatchesSearch(r, state.fields, normalizedQuery))
+    : state.records;
+
+  els.searchWrap.classList.toggle('hidden', fieldCount === 0);
+  els.searchClearBtn.classList.toggle('hidden', !state.searchQuery);
+
+  if (normalizedQuery) {
+    els.recordsMeta.textContent = `${filtered.length} / ${totalCount} találat · ${fieldCount} mező`;
+  } else {
+    els.recordsMeta.textContent = `${totalCount} sor · ${fieldCount} mező`;
+  }
 
   els.addRecordBtn.disabled = fieldCount === 0;
   els.addRecordBtn.title = fieldCount === 0 ? 'Előbb hozzon létre legalább egy mezőt' : '';
 
   els.recordsEmptyFields.classList.add('hidden');
   els.recordsEmptyRows.classList.add('hidden');
+  els.recordsEmptySearch.classList.add('hidden');
   els.recordsTableWrap.classList.add('hidden');
 
   if (fieldCount === 0) {
@@ -296,8 +367,13 @@ function renderRecordsView() {
     return;
   }
 
-  if (recordCount === 0) {
+  if (totalCount === 0) {
     els.recordsEmptyRows.classList.remove('hidden');
+    return;
+  }
+
+  if (filtered.length === 0) {
+    els.recordsEmptySearch.classList.remove('hidden');
     return;
   }
 
@@ -332,7 +408,7 @@ function renderRecordsView() {
     });
   });
 
-  const sorted = sortRecords(state.records, state.fields, state.sortConfig);
+  const sorted = sortRecords(filtered, state.fields, state.sortConfig);
   const recordById = new Map(sorted.map((r) => [r.id, r]));
 
   els.recordsTbody.innerHTML = sorted
@@ -407,9 +483,16 @@ function renderTrashView() {
         .filter(Boolean)
         .join('');
 
+      const deletedByHtml = item.deletedBy
+        ? `<span class="trash-actor-meta">Eltávolította: ${escapeHtml(item.deletedBy)}</span>`
+        : '';
+
       return `
         <tr>
-          <td class="cell-date">${escapeHtml(formatDateTimeHu(item.deletedAt))}</td>
+          <td class="cell-date">
+            ${escapeHtml(formatDateTimeHu(item.deletedAt))}
+            ${deletedByHtml}
+          </td>
           <td><div class="trash-details">${kvHtml || '<span class="cell-empty">Üres sor</span>'}</div></td>
           <td class="actions-col">
             <button type="button" class="btn btn-secondary btn-sm" data-restore-id="${escapeHtml(item.id)}">Visszaállítás</button>
@@ -447,6 +530,7 @@ function renderWorkspace() {
   els.recordsView.classList.toggle('hidden', !isRecords);
   els.trashView.classList.toggle('hidden', isRecords);
 
+  updatePartyUI();
   renderSortPopover();
   if (isRecords) {
     renderRecordsView();
@@ -463,6 +547,7 @@ async function loadActiveData() {
     setAppName(data.appName);
     updateAppNameUI();
   }
+  setPartyState(data.currentParty, data.parties);
   state.fields = data.fields || [];
   state.records = data.records || [];
   state.trashCount = Number(data.trashCount || 0);
@@ -503,10 +588,15 @@ function openEditRecord(record) {
   openRecordModal({
     fields: state.fields,
     record,
-    onSubmit: async (values) => {
-      await api.updateRecord(record.id, values);
+    onSubmit: async (values, expectedUpdatedAt) => {
+      await api.updateRecord(record.id, values, expectedUpdatedAt);
       await loadActiveData();
       showToast('A sor sikeresen módosítva.', 'success');
+    },
+    onReloadRecord: async (latest) => {
+      await loadActiveData();
+      const fresh = state.records.find((r) => r.id === latest.id) || latest;
+      openEditRecord(fresh);
     },
   });
 }
@@ -591,6 +681,10 @@ async function enterWorkspace() {
         setAppName(payload.appName);
         updateAppNameUI();
       }
+      if (Array.isArray(payload?.parties)) {
+        setPartyState(undefined, payload.parties);
+        updatePartyUI();
+      }
     },
     onAuthInvalidated: (msg) => {
       forceLogoutToLogin(msg);
@@ -610,6 +704,13 @@ function bindPasswordToggles() {
   });
 }
 
+function clearSearch() {
+  state.searchQuery = '';
+  els.searchInput.value = '';
+  renderRecordsView();
+  els.searchInput.focus();
+}
+
 function bindEvents() {
   setUnauthorizedHandler((msg) => forceLogoutToLogin(msg));
   bindPasswordToggles();
@@ -627,13 +728,22 @@ function bindEvents() {
     els.setupBrandName.textContent = draft || 'Új adatbázis';
   });
 
+  els.setupParty2Enabled.addEventListener('change', () => {
+    els.setupParty2Fields.classList.toggle('hidden', !els.setupParty2Enabled.checked);
+  });
+
   // Setup form
   els.setupForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     els.setupError.classList.add('hidden');
     const appName = els.setupAppName.value.trim();
-    const passcode = els.setupPasscode.value;
-    const confirm = els.setupPasscodeConfirm.value;
+    const party1Name = els.setupParty1Name.value.trim() || '1. fél';
+    const party1Passcode = els.setupParty1Passcode.value;
+    const party1Confirm = els.setupParty1Confirm.value;
+    const party2Enabled = els.setupParty2Enabled.checked;
+    const party2Name = els.setupParty2Name.value.trim() || '2. fél';
+    const party2Passcode = els.setupParty2Passcode.value;
+    const party2Confirm = els.setupParty2Confirm.value;
 
     if (!appName) {
       els.setupError.textContent = 'Adjon meg egy nevet az adatbázisnak.';
@@ -647,27 +757,63 @@ function bindEvents() {
       els.setupAppName.focus();
       return;
     }
-    if (Array.from(passcode).length < 4) {
-      els.setupError.textContent = 'A jelszónak legalább 4 karakter hosszúnak kell lennie.';
+    if (Array.from(party1Passcode).length < 4) {
+      els.setupError.textContent = 'Az 1. fél jelszavának legalább 4 karakter hosszúnak kell lennie.';
       els.setupError.classList.remove('hidden');
-      els.setupPasscode.focus();
+      els.setupParty1Passcode.focus();
       return;
     }
-    if (passcode !== confirm) {
-      els.setupError.textContent = 'A két jelszó nem egyezik meg.';
+    if (party1Passcode !== party1Confirm) {
+      els.setupError.textContent = 'Az 1. fél két jelszava nem egyezik meg.';
       els.setupError.classList.remove('hidden');
-      els.setupPasscodeConfirm.focus();
+      els.setupParty1Confirm.focus();
       return;
+    }
+    if (party2Enabled) {
+      if (party1Name.toLowerCase() === party2Name.toLowerCase()) {
+        els.setupError.textContent = 'A két fél neve nem lehet azonos.';
+        els.setupError.classList.remove('hidden');
+        els.setupParty2Name.focus();
+        return;
+      }
+      if (Array.from(party2Passcode).length < 4) {
+        els.setupError.textContent = 'A 2. fél jelszavának legalább 4 karakter hosszúnak kell lennie.';
+        els.setupError.classList.remove('hidden');
+        els.setupParty2Passcode.focus();
+        return;
+      }
+      if (party2Passcode !== party2Confirm) {
+        els.setupError.textContent = 'A 2. fél két jelszava nem egyezik meg.';
+        els.setupError.classList.remove('hidden');
+        els.setupParty2Confirm.focus();
+        return;
+      }
+      if (party2Passcode === party1Passcode) {
+        els.setupError.textContent = 'A két fél jelszava nem lehet azonos, hogy a rendszer meg tudja különböztetni őket.';
+        els.setupError.classList.remove('hidden');
+        els.setupParty2Passcode.focus();
+        return;
+      }
     }
 
     els.setupSubmitBtn.disabled = true;
     try {
-      const res = await api.setupPasscode(appName, passcode);
+      const res = await api.setupPasscode({
+        appName,
+        party1Name,
+        party1Passcode,
+        party2Enabled,
+        party2Name: party2Enabled ? party2Name : '',
+        party2Passcode: party2Enabled ? party2Passcode : '',
+      });
       setAppName(res?.appName || appName);
+      setPartyState(res?.currentParty, res?.parties);
       updateAppNameUI();
-      els.setupAppName.value = '';
-      els.setupPasscode.value = '';
-      els.setupPasscodeConfirm.value = '';
+      updatePartyUI();
+      els.setupParty1Passcode.value = '';
+      els.setupParty1Confirm.value = '';
+      els.setupParty2Passcode.value = '';
+      els.setupParty2Confirm.value = '';
       await enterWorkspace();
     } catch (err) {
       els.setupError.textContent = err.message || 'Nem sikerült elmenteni a beállításokat.';
@@ -696,6 +842,7 @@ function bindEvents() {
         setAppName(res.appName);
         updateAppNameUI();
       }
+      setPartyState(res?.currentParty, res?.parties);
       els.loginPasscode.value = '';
       await enterWorkspace();
     } catch (err) {
@@ -706,6 +853,14 @@ function bindEvents() {
       els.loginSubmitBtn.disabled = false;
     }
   });
+
+  // Search box
+  els.searchInput.addEventListener('input', () => {
+    state.searchQuery = els.searchInput.value;
+    renderRecordsView();
+  });
+  els.searchClearBtn.addEventListener('click', clearSearch);
+  els.clearSearchEmptyBtn.addEventListener('click', clearSearch);
 
   // View tabs
   els.tabRecords.addEventListener('click', () => {
@@ -794,15 +949,35 @@ function bindEvents() {
     });
   });
 
-  els.menuChangePasscode.addEventListener('click', () => {
+  els.menuManageAuth.addEventListener('click', () => {
     closePopovers();
-    openChangePasscodeModal({
-      onSubmit: async (currentPasscode, newPasscode) => {
-        await api.changePasscode(currentPasscode, newPasscode);
-        forceLogoutToLogin('A jelszó módosult. Kérjük, jelentkezzen be az új jelszóval.');
-        showToast('A jelszó módosult. Minden eszközön újra be kell jelentkezni.', 'success');
+    openPartiesAuthModal({
+      currentParty: state.currentParty,
+      parties: state.parties,
+      onSubmit: async (payload) => {
+        const res = await api.updateParties(payload);
+        if (res?.reauthentication) {
+          forceLogoutToLogin('A jelszavak módosultak. Kérjük, jelentkezzen be újra.');
+          showToast('A jelszavak módosultak. Minden eszközön újra be kell jelentkezni.', 'success');
+        } else {
+          setPartyState(undefined, res?.parties);
+          updatePartyUI();
+          showToast('A felek nevei frissültek.', 'success');
+        }
       },
     });
+  });
+
+  els.menuExportCsv.addEventListener('click', async () => {
+    closePopovers();
+    try {
+      await api.downloadExportCsv();
+      showToast('Az Excel/CSV fájl letöltése elindult.', 'success');
+    } catch (err) {
+      if (err.status !== 401) {
+        showToast(err.message || 'Nem sikerült exportálni az adatokat.', 'error');
+      }
+    }
   });
 
   els.menuNetworkInfo.addEventListener('click', async () => {
@@ -853,7 +1028,9 @@ async function init() {
     const status = await api.authStatus();
     state.authStatus = status;
     setAppName(status.appName || '');
+    setPartyState(status.currentParty, status.parties);
     updateAppNameUI();
+    updatePartyUI();
     if (!status.initialized) {
       showScreen('setup');
     } else if (!status.authenticated) {

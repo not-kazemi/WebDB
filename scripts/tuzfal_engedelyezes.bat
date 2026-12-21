@@ -1,9 +1,9 @@
 @echo off
 chcp 65001 >nul
-title WebDB — Windows Tűzfal engedélyezése
+title Adatbázis — Windows Tűzfal engedélyezése
 
 echo ============================================================
-echo   WebDB — Munkahelyi Wi-Fi tűzfal szabály beállítása
+echo   Helyi Wi-Fi tűzfal szabály beállítása
 echo ============================================================
 echo.
 
@@ -21,7 +21,7 @@ if errorlevel 1 (
 echo Régi szabály eltávolítása (ha létezett)...
 netsh advfirewall firewall delete rule name="WebDB (8080)" >nul 2>&1
 
-echo Új bejövő szabály hozzáadása a 8080-as porthoz (Magán / Munkahelyi Wi-Fi)...
+echo Új bejövő szabály hozzáadása a 8080-as porthoz (Magán / Helyi Wi-Fi)...
 netsh advfirewall firewall add rule name="WebDB (8080)" dir=in action=allow protocol=TCP localport=8080 profile=private >nul
 
 if errorlevel 1 (
@@ -33,6 +33,6 @@ if errorlevel 1 (
 )
 
 echo.
-echo KÉSZ! A WebDB (TCP 8080) mostantól elérhető a munkahelyi Wi-Fi hálózaton.
+echo KÉSZ! A szerver (TCP 8080) mostantól elérhető a helyi Wi-Fi hálózaton.
 echo.
 pause

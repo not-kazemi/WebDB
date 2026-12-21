@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Egyszerű, közös, testreszabható munka-adatbázis helyi hálózatra és távoli eléréshez.">
+  <meta name="description" content="Egyszerű, közös, testreszabható adatbázis helyi hálózatra és távoli eléréshez.">
   <title>Adatbázis</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23166f89'/%3E%3Crect x='7' y='8' width='18' height='4' rx='1.5' fill='%23ffffff'/%3E%3Crect x='7' y='14' width='11' height='4' rx='1.5' fill='%23ffffff' opacity='0.88'/%3E%3Crect x='20' y='14' width='5' height='4' rx='1.5' fill='%23b6e3ef'/%3E%3Crect x='7' y='20' width='18' height='4' rx='1.5' fill='%23ffffff' opacity='0.72'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles.css">
@@ -17,9 +17,9 @@
       </div>
     </div>
 
-    <!-- Első indítás: adatbázis neve és jelszó létrehozása -->
+    <!-- Első indítás: adatbázis neve és felek jelszavainak létrehozása -->
     <main id="setup-screen" class="centered-screen hidden" aria-labelledby="setup-title">
-      <section class="auth-card">
+      <section class="auth-card auth-card-wide">
         <div class="auth-card-top">
           <div class="brand-lockup">
             <span class="brand-mark" aria-hidden="true">
@@ -37,28 +37,61 @@
 
         <h1 id="setup-title" class="auth-title">Első indítás — Adatbázis beállítása</h1>
         <p class="auth-subtitle">
-          Adjon nevet az adatbázisnak, és hozzon létre egy közös belépési jelszót. Mindkettő később bármikor módosítható.
+          Adjon nevet az adatbázisnak, és állítson be jelszót a hozzáféréshez. Két külön jelszóval automatikusan látható, melyik fél rögzítette vagy módosította a sorokat. Mindkettő később bármikor megváltoztatható.
         </p>
 
         <form id="setup-form" novalidate class="stack-form">
           <div class="form-field">
             <label for="setup-app-name">Adatbázis neve</label>
-            <input id="setup-app-name" name="appName" type="text" maxlength="80" autocomplete="organization" placeholder="pl. Műhely nyilvántartás">
+            <input id="setup-app-name" name="appName" type="text" maxlength="80" autocomplete="organization" placeholder="pl. Közös nyilvántartás">
           </div>
 
-          <div class="form-field">
-            <label for="setup-passcode">Új jelszó</label>
-            <div class="password-input-wrap">
-              <input id="setup-passcode" name="passcode" type="password" autocomplete="new-password" placeholder="Legalább 4 karakter">
-              <button type="button" class="toggle-visibility-btn" data-target="setup-passcode" aria-label="Jelszó megjelenítése">Mutat</button>
+          <div class="party-setup-box">
+            <p class="party-box-title">1. fél</p>
+            <div class="form-field">
+              <label for="setup-party1-name">1. fél neve</label>
+              <input id="setup-party1-name" name="party1Name" type="text" maxlength="50" value="1. fél" placeholder="pl. 1. fél">
+            </div>
+            <div class="form-field">
+              <label for="setup-party1-passcode">1. fél jelszava</label>
+              <div class="password-input-wrap">
+                <input id="setup-party1-passcode" name="party1Passcode" type="password" autocomplete="new-password" placeholder="Legalább 4 karakter">
+                <button type="button" class="toggle-visibility-btn" data-target="setup-party1-passcode" aria-label="Jelszó megjelenítése">Mutat</button>
+              </div>
+            </div>
+            <div class="form-field">
+              <label for="setup-party1-confirm">Jelszó megerősítése</label>
+              <div class="password-input-wrap">
+                <input id="setup-party1-confirm" name="party1Confirm" type="password" autocomplete="new-password" placeholder="Írja be újra a jelszót">
+                <button type="button" class="toggle-visibility-btn" data-target="setup-party1-confirm" aria-label="Jelszó megerősítése megjelenítése">Mutat</button>
+              </div>
             </div>
           </div>
 
-          <div class="form-field">
-            <label for="setup-passcode-confirm">Jelszó megerősítése</label>
-            <div class="password-input-wrap">
-              <input id="setup-passcode-confirm" name="passcodeConfirm" type="password" autocomplete="new-password" placeholder="Írja be újra a jelszót">
-              <button type="button" class="toggle-visibility-btn" data-target="setup-passcode-confirm" aria-label="Jelszó megerősítése megjelenítése">Mutat</button>
+          <label class="checkbox-row" for="setup-party2-enabled">
+            <input id="setup-party2-enabled" type="checkbox" checked>
+            <span>Külön jelszó a 2. fél részére (változások követéséhez)</span>
+          </label>
+
+          <div id="setup-party2-fields" class="party-setup-box">
+            <p class="party-box-title">2. fél</p>
+            <div class="form-field">
+              <label for="setup-party2-name">2. fél neve</label>
+              <input id="setup-party2-name" name="party2Name" type="text" maxlength="50" value="2. fél" placeholder="pl. 2. fél">
+            </div>
+            <div class="form-field">
+              <label for="setup-party2-passcode">2. fél jelszava</label>
+              <div class="password-input-wrap">
+                <input id="setup-party2-passcode" name="party2Passcode" type="password" autocomplete="new-password" placeholder="Eltérő, legalább 4 karakter">
+                <button type="button" class="toggle-visibility-btn" data-target="setup-party2-passcode" aria-label="Jelszó megjelenítése">Mutat</button>
+              </div>
+            </div>
+            <div class="form-field">
+              <label for="setup-party2-confirm">Jelszó megerősítése</label>
+              <div class="password-input-wrap">
+                <input id="setup-party2-confirm" name="party2Confirm" type="password" autocomplete="new-password" placeholder="Írja be újra a jelszót">
+                <button type="button" class="toggle-visibility-btn" data-target="setup-party2-confirm" aria-label="Jelszó megerősítése megjelenítése">Mutat</button>
+              </div>
             </div>
           </div>
 
@@ -90,7 +123,7 @@
         </div>
 
         <h1 id="login-title" class="auth-title">Bejelentkezés</h1>
-        <p class="auth-subtitle">Adja meg a közös jelszót az adatbázis megnyitásához.</p>
+        <p class="auth-subtitle">Adja meg a jelszavát az adatbázis megnyitásához.</p>
 
         <div id="login-banner" class="info-banner hidden" role="status"></div>
 
@@ -156,8 +189,10 @@
                 <span>Beállítások</span>
               </button>
               <div id="settings-dropdown" class="popover-menu hidden" role="menu" aria-labelledby="settings-menu-btn">
+                <div id="settings-party-caption" class="settings-caption"></div>
                 <button id="menu-rename-app" type="button" class="menu-item" role="menuitem">Név módosítása</button>
-                <button id="menu-change-passcode" type="button" class="menu-item" role="menuitem">Jelszó módosítása</button>
+                <button id="menu-manage-auth" type="button" class="menu-item" role="menuitem">Jelszavak és felek</button>
+                <button id="menu-export-csv" type="button" class="menu-item" role="menuitem">Exportálás (Excel / CSV)</button>
                 <button id="menu-network-info" type="button" class="menu-item" role="menuitem">Hálózati elérés (Wi-Fi)</button>
                 <div class="menu-separator" role="separator"></div>
                 <button id="menu-logout" type="button" class="menu-item menu-item-danger" role="menuitem">Kijelentkezés</button>
@@ -177,6 +212,15 @@
             </div>
 
             <div class="toolbar-actions">
+              <div id="search-wrap" class="search-box hidden">
+                <svg class="search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7"/>
+                  <path d="m20 20-3.5-3.5"/>
+                </svg>
+                <input id="search-input" type="search" placeholder="Keresés…" aria-label="Keresés az adatbázisban">
+                <button id="search-clear-btn" type="button" class="search-clear-btn hidden" aria-label="Keresés törlése" title="Törlés">×</button>
+              </div>
+
               <button id="add-record-btn" type="button" class="btn btn-primary">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
                   <path d="M12 5v14M5 12h14"/>
@@ -245,9 +289,23 @@
                 </svg>
               </div>
               <h2 class="empty-title">Még nincs rögzített sor</h2>
-              <p class="empty-text">A mezők készen állnak. Adja hozzá az első munkát vagy bejegyzést.</p>
+              <p class="empty-text">A mezők készen állnak. Adja hozzá az első bejegyzést.</p>
               <button id="empty-add-record-btn" type="button" class="btn btn-primary">
                 + Első sor hozzáadása
+              </button>
+            </div>
+
+            <div id="records-empty-search" class="empty-state hidden">
+              <div class="empty-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="7"/>
+                  <path d="m20 20-3.5-3.5"/>
+                </svg>
+              </div>
+              <h2 class="empty-title">Nincs találat a keresésre</h2>
+              <p class="empty-text">Próbáljon meg másik kifejezést, vagy törölje a szűrést.</p>
+              <button id="clear-search-empty-btn" type="button" class="btn btn-secondary">
+                Keresés törlése
               </button>
             </div>
 
