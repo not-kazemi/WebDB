@@ -59,5 +59,5 @@ bash scripts/build_windows.sh
 
 
 
-## Közreműködő
+## Közreműködők
 Az alkalmazás fejlesztése a **Google Gemini** és a **Claude** közreműködésével készült.
