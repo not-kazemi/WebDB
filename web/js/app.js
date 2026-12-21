@@ -1,7 +1,10 @@
 import { api, connectEvents, setUnauthorizedHandler } from './api.js';
+import { closeBoardColumnMenus, optionToneClass, renderBoardView } from './board.js';
 import { escapeHtml, formatDateHu, formatDateTimeHu, formatNumberHu } from './format.js';
 import {
   closeModal,
+  openColumnNameModal,
+  openDeleteColumnModal,
   openDeleteConfirmModal,
   openFieldsManagerModal,
   openNetworkInfoModal,
@@ -10,7 +13,19 @@ import {
   openRenameAppModal,
 } from './modals.js';
 import { sortRecords } from './sort.js';
-import { applyTheme, resetSortIfFieldMissing, setAppName, setPartyState, setSortConfig, state, toggleTheme } from './state.js';
+import {
+  applyTheme,
+  isColumnCollapsed,
+  resetSortIfFieldMissing,
+  setAppName,
+  setBoardFieldId,
+  setPartyState,
+  setSortConfig,
+  setView,
+  state,
+  toggleCollapsedColumn,
+  toggleTheme,
+} from './state.js';
 
 const SUN_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
 const MOON_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>`;
@@ -51,6 +66,7 @@ const els = {
   syncLabel: document.getElementById('sync-label'),
 
   tabRecords: document.getElementById('tab-records'),
+  tabBoard: document.getElementById('tab-board'),
   tabTrash: document.getElementById('tab-trash'),
   trashCountBadge: document.getElementById('trash-count-badge'),
 
@@ -64,11 +80,13 @@ const els = {
   menuRenameApp: document.getElementById('menu-rename-app'),
   menuManageAuth: document.getElementById('menu-manage-auth'),
   menuExportCsv: document.getElementById('menu-export-csv'),
+  menuBackupJson: document.getElementById('menu-backup-json'),
   menuNetworkInfo: document.getElementById('menu-network-info'),
   menuLogout: document.getElementById('menu-logout'),
 
   recordsView: document.getElementById('records-view'),
   recordsMeta: document.getElementById('records-meta'),
+  recordsCard: document.getElementById('records-card'),
   searchWrap: document.getElementById('search-wrap'),
   searchInput: document.getElementById('search-input'),
   searchClearBtn: document.getElementById('search-clear-btn'),
@@ -92,17 +110,29 @@ const els = {
   recordsThead: document.getElementById('records-thead'),
   recordsTbody: document.getElementById('records-tbody'),
 
+  boardContainer: document.getElementById('board-container'),
+  boardNoSelect: document.getElementById('board-no-select'),
+  boardQuickSetupBtn: document.getElementById('board-quick-setup-btn'),
+  boardOpenFieldsBtn: document.getElementById('board-open-fields-btn'),
+  boardSubbar: document.getElementById('board-subbar'),
+  boardFieldSelectorWrap: document.getElementById('board-field-selector-wrap'),
+  boardFieldSelect: document.getElementById('board-field-select'),
+  boardAddColumnBtn: document.getElementById('board-add-column-btn'),
+  boardColumns: document.getElementById('board-columns'),
+
   trashView: document.getElementById('trash-view'),
   backToRecordsBtn: document.getElementById('back-to-records-btn'),
   trashEmpty: document.getElementById('trash-empty'),
   trashTableWrap: document.getElementById('trash-table-wrap'),
   trashTbody: document.getElementById('trash-tbody'),
 
+  modalRoot: document.getElementById('modal-root'),
   toastContainer: document.getElementById('toast-container'),
 };
 
 let disconnectEvents = null;
 let fieldsManagerHandle = null;
+let currentBoardField = null;
 
 function normalizeForSearch(value) {
   return String(value ?? '')
@@ -131,16 +161,41 @@ function recordMatchesSearch(record, fields, normalizedQuery) {
   return false;
 }
 
-function showToast(message, type = 'default') {
+function showToast(message, type = 'default', action = null) {
   const toast = document.createElement('div');
-  toast.className = `toast${type === 'error' ? ' toast-error' : type === 'success' ? ' toast-success' : ''}`;
-  toast.textContent = message;
-  els.toastContainer.appendChild(toast);
-  setTimeout(() => {
+  toast.className = `toast${type === 'error' ? ' toast-error' : type === 'success' ? ' toast-success' : ''}${action ? ' toast-with-action' : ''}`;
+
+  const msgSpan = document.createElement('span');
+  msgSpan.textContent = message;
+  toast.appendChild(msgSpan);
+
+  let removed = false;
+  const dismiss = () => {
+    if (removed) return;
+    removed = true;
     toast.style.opacity = '0';
     toast.style.transition = 'opacity 0.2s ease';
     setTimeout(() => toast.remove(), 220);
-  }, 3200);
+  };
+
+  if (action?.label && typeof action.onClick === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action-btn';
+    btn.textContent = action.label;
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        await action.onClick();
+      } finally {
+        dismiss();
+      }
+    });
+    toast.appendChild(btn);
+  }
+
+  els.toastContainer.appendChild(toast);
+  setTimeout(dismiss, action ? 6500 : 3200);
 }
 
 function updateAppNameUI() {
@@ -179,6 +234,7 @@ function closePopovers() {
   els.settingsMenuBtn.setAttribute('aria-expanded', 'false');
   els.sortPopover.classList.add('hidden');
   els.sortByBtn.setAttribute('aria-expanded', 'false');
+  closeBoardColumnMenus(els.boardColumns);
 }
 
 function showScreen(screenName) {
@@ -252,19 +308,11 @@ function setSyncStatus(status) {
 function getSortLabel() {
   const { key, dir } = state.sortConfig;
   const arrow = dir === 'asc' ? '↑' : '↓';
-  if (key === '__createdAt' && dir === 'desc') {
-    return 'Rendezés...';
-  }
-  if (key === '__createdAt') {
-    return `Rendezés: Létrehozás ${arrow}`;
-  }
-  if (key === '__updatedAt') {
-    return `Rendezés: Módosítás ${arrow}`;
-  }
+  if (key === '__createdAt' && dir === 'desc') return 'Rendezés...';
+  if (key === '__createdAt') return `Rendezés: Létrehozás ${arrow}`;
+  if (key === '__updatedAt') return `Rendezés: Módosítás ${arrow}`;
   const f = state.fields.find((item) => item.id === key);
-  if (!f) {
-    return 'Rendezés...';
-  }
+  if (!f) return 'Rendezés...';
   return `Rendezés: ${f.name} ${arrow}`;
 }
 
@@ -329,7 +377,8 @@ function renderCell(field, value) {
     return `<td class="cell-date">${escapeHtml(formatDateHu(value))}</td>`;
   }
   if (field.type === 'select') {
-    return `<td><span class="status-chip">${escapeHtml(value)}</span></td>`;
+    const tone = optionToneClass(field, value);
+    return `<td><span class="status-chip ${tone}">${escapeHtml(value)}</span></td>`;
   }
   if (field.type === 'textarea') {
     return `<td class="cell-multiline">${escapeHtml(value)}</td>`;
@@ -337,13 +386,19 @@ function renderCell(field, value) {
   return `<td>${escapeHtml(value)}</td>`;
 }
 
-function renderRecordsView() {
+function getFilteredRecords() {
+  const normalizedQuery = normalizeForSearch(state.searchQuery.trim());
+  if (!normalizedQuery) return { filtered: state.records, normalizedQuery };
+  return {
+    filtered: state.records.filter((r) => recordMatchesSearch(r, state.fields, normalizedQuery)),
+    normalizedQuery,
+  };
+}
+
+function renderRecordsSection() {
   const fieldCount = state.fields.length;
   const totalCount = state.records.length;
-  const normalizedQuery = normalizeForSearch(state.searchQuery.trim());
-  const filtered = normalizedQuery
-    ? state.records.filter((r) => recordMatchesSearch(r, state.fields, normalizedQuery))
-    : state.records;
+  const { filtered, normalizedQuery } = getFilteredRecords();
 
   els.searchWrap.classList.toggle('hidden', fieldCount === 0);
   els.searchClearBtn.classList.toggle('hidden', !state.searchQuery);
@@ -355,7 +410,110 @@ function renderRecordsView() {
   }
 
   els.addRecordBtn.disabled = fieldCount === 0;
-  els.addRecordBtn.title = fieldCount === 0 ? 'Előbb hozzon létre legalább egy mezőt' : '';
+  els.addRecordBtn.title = fieldCount === 0 ? 'Előbb hozzon létre legalább egy mezőt' : 'Új sor (N)';
+
+  if (state.view === 'board') {
+    els.recordsCard.classList.add('hidden');
+    els.boardContainer.classList.remove('hidden');
+    const result = renderBoardView({
+      noSelectEl: els.boardNoSelect,
+      subbarEl: els.boardSubbar,
+      fieldSelectWrapEl: els.boardFieldSelectorWrap,
+      fieldSelectEl: els.boardFieldSelect,
+      columnsEl: els.boardColumns,
+      fields: state.fields,
+      records: state.records,
+      filteredRecords: filtered,
+      sortConfig: state.sortConfig,
+      boardFieldId: state.boardFieldId,
+      isCollapsed: isColumnCollapsed,
+      callbacks: {
+        onToggleCollapse: (fieldId, colKey) => {
+          toggleCollapsedColumn(fieldId, colKey);
+          renderRecordsSection();
+        },
+        onAddCardToColumn: (field, optionVal) => {
+          openAddRecord({ [field.id]: optionVal });
+        },
+        onMoveCard: async (record, field, targetOption) => {
+          const updatedValues = { ...record.values, [field.id]: targetOption };
+          try {
+            await api.updateRecord(record.id, updatedValues, record.updatedAt);
+            await loadActiveData();
+          } catch (err) {
+            if (err.code === 'CONFLICT') {
+              await loadActiveData();
+              showToast('Ezt a kártyát közben a másik fél módosította — frissítettük az adatokat.', 'error');
+            } else if (err.status !== 401) {
+              showToast(err.message || 'Nem sikerült áthelyezni a kártyát.', 'error');
+            }
+          }
+        },
+        onEditCard: (record) => openEditRecord(record),
+        onDeleteCard: (record) => openDeleteRecord(record),
+        onRenameColumn: (field, oldName) => {
+          openColumnNameModal({
+            mode: 'rename',
+            currentName: oldName,
+            onSubmit: async (newName) => {
+              if (newName === oldName) return;
+              if (field.options.some((o) => o !== oldName && o.toLowerCase() === newName.toLowerCase())) {
+                throw new Error('Már létezik ilyen nevű oszlop.');
+              }
+              const nextOpts = field.options.map((o) => (o === oldName ? newName : o));
+              const res = await api.updateFieldOptions(field.id, {
+                options: nextOpts,
+                renameMap: { [oldName]: newName },
+                clearRemoved: false,
+              });
+              await loadActiveData();
+              const moved = res?.migratedRecords || 0;
+              showToast(
+                moved > 0 ? `Oszlop átnevezve (${moved} kártya frissítve).` : 'Oszlop átnevezve.',
+                'success',
+              );
+            },
+          });
+        },
+        onReorderColumn: async (field, colName, delta) => {
+          const opts = [...(field.options || [])];
+          const idx = opts.indexOf(colName);
+          const targetIdx = idx + delta;
+          if (idx < 0 || targetIdx < 0 || targetIdx >= opts.length) return;
+          [opts[idx], opts[targetIdx]] = [opts[targetIdx], opts[idx]];
+          try {
+            await api.updateFieldOptions(field.id, { options: opts });
+            await loadActiveData();
+          } catch (err) {
+            if (err.status !== 401) {
+              showToast(err.message || 'Nem sikerült módosítani az oszlopsorrendet.', 'error');
+            }
+          }
+        },
+        onDeleteColumn: (field, colName, cardCount) => {
+          openDeleteColumnModal({
+            columnName: colName,
+            cardCount,
+            onConfirm: async () => {
+              const nextOpts = (field.options || []).filter((o) => o !== colName);
+              await api.updateFieldOptions(field.id, {
+                options: nextOpts,
+                clearRemoved: true,
+              });
+              await loadActiveData();
+              showToast('Oszlop eltávolítva.', 'success');
+            },
+          });
+        },
+      },
+    });
+    currentBoardField = result.boardField;
+    return;
+  }
+
+  // Table view (Táblázat)
+  els.boardContainer.classList.add('hidden');
+  els.recordsCard.classList.remove('hidden');
 
   els.recordsEmptyFields.classList.add('hidden');
   els.recordsEmptyRows.classList.add('hidden');
@@ -366,12 +524,10 @@ function renderRecordsView() {
     els.recordsEmptyFields.classList.remove('hidden');
     return;
   }
-
   if (totalCount === 0) {
     els.recordsEmptyRows.classList.remove('hidden');
     return;
   }
-
   if (filtered.length === 0) {
     els.recordsEmptySearch.classList.remove('hidden');
     return;
@@ -395,7 +551,6 @@ function renderRecordsView() {
     .join('');
 
   els.recordsThead.innerHTML = `<tr>${headerCells}<th class="actions-col">Műveletek</th></tr>`;
-
   els.recordsThead.querySelectorAll('[data-header-sort]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const fieldId = btn.dataset.headerSort;
@@ -434,14 +589,12 @@ function renderRecordsView() {
       if (rec) openEditRecord(rec);
     });
   });
-
   els.recordsTbody.querySelectorAll('[data-row-delete]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const rec = recordById.get(btn.dataset.rowDelete);
       if (rec) openDeleteRecord(rec);
     });
   });
-
   els.recordsTbody.querySelectorAll('tr[data-record-id]').forEach((tr) => {
     tr.addEventListener('dblclick', (e) => {
       if (e.target.closest('button')) return;
@@ -461,7 +614,6 @@ function renderTrashView() {
   }
 
   els.trashTableWrap.classList.remove('hidden');
-
   els.trashTbody.innerHTML = state.trashItems
     .map((item) => {
       const snapshot = item.fieldSnapshot || {};
@@ -472,9 +624,7 @@ function renderTrashView() {
           if (meta.type === 'boolean') {
             return `<span class="trash-kv"><strong>${escapeHtml(meta.name)}:</strong> ${val ? 'Igen' : 'Nem'}</span>`;
           }
-          if (val === null || val === undefined || val === '') {
-            return '';
-          }
+          if (val === null || val === undefined || val === '') return '';
           let display = String(val);
           if (meta.type === 'number') display = formatNumberHu(val);
           if (meta.type === 'date') display = formatDateHu(val);
@@ -521,21 +671,26 @@ function renderTrashView() {
 function renderWorkspace() {
   els.trashCountBadge.textContent = String(state.trashCount);
 
-  const isRecords = state.view === 'records';
-  els.tabRecords.classList.toggle('active', isRecords);
-  els.tabRecords.setAttribute('aria-pressed', String(isRecords));
-  els.tabTrash.classList.toggle('active', !isRecords);
-  els.tabTrash.setAttribute('aria-pressed', String(!isRecords));
+  const isTable = state.view === 'records';
+  const isBoard = state.view === 'board';
+  const isTrash = state.view === 'trash';
 
-  els.recordsView.classList.toggle('hidden', !isRecords);
-  els.trashView.classList.toggle('hidden', isRecords);
+  els.tabRecords.classList.toggle('active', isTable);
+  els.tabRecords.setAttribute('aria-pressed', String(isTable));
+  els.tabBoard.classList.toggle('active', isBoard);
+  els.tabBoard.setAttribute('aria-pressed', String(isBoard));
+  els.tabTrash.classList.toggle('active', isTrash);
+  els.tabTrash.setAttribute('aria-pressed', String(isTrash));
+
+  els.recordsView.classList.toggle('hidden', isTrash);
+  els.trashView.classList.toggle('hidden', !isTrash);
 
   updatePartyUI();
   renderSortPopover();
-  if (isRecords) {
-    renderRecordsView();
-  } else {
+  if (isTrash) {
     renderTrashView();
+  } else {
+    renderRecordsSection();
   }
 
   fieldsManagerHandle?.refresh();
@@ -569,13 +724,14 @@ async function loadAllData() {
   }
 }
 
-function openAddRecord() {
+function openAddRecord(initialValues = null) {
   if (state.fields.length === 0) {
     openFieldsManager();
     return;
   }
   openRecordModal({
     fields: state.fields,
+    initialValues,
     onSubmit: async (values) => {
       await api.createRecord(values);
       await loadActiveData();
@@ -598,6 +754,10 @@ function openEditRecord(record) {
       const fresh = state.records.find((r) => r.id === latest.id) || latest;
       openEditRecord(fresh);
     },
+    onDuplicate: (orig) => {
+      closeModal();
+      openAddRecord({ ...orig.values });
+    },
   });
 }
 
@@ -606,9 +766,23 @@ function openDeleteRecord(record) {
     record,
     fields: state.fields,
     onConfirm: async () => {
-      await api.deleteRecord(record.id);
+      const deletedId = record.id;
+      await api.deleteRecord(deletedId);
       await loadAllData();
-      showToast('A sor a lomtárba (biztonsági mentésbe) került.', 'success');
+      showToast('A sor a lomtárba került.', 'success', {
+        label: 'Visszavonás',
+        onClick: async () => {
+          try {
+            await api.restoreTrash(deletedId);
+            await loadAllData();
+            showToast('A sor visszaállítva.', 'success');
+          } catch (err) {
+            if (err.status !== 401) {
+              showToast(err.message || 'Nem sikerült visszaállítani a sort.', 'error');
+            }
+          }
+        },
+      });
     },
   });
 }
@@ -642,7 +816,9 @@ async function enterWorkspace() {
   state.authStatus.initialized = true;
   state.authStatus.authenticated = true;
   state.authBannerMessage = '';
-  state.view = 'records';
+  if (state.view === 'trash') {
+    setView('records');
+  }
   showScreen('workspace');
 
   try {
@@ -707,7 +883,7 @@ function bindPasswordToggles() {
 function clearSearch() {
   state.searchQuery = '';
   els.searchInput.value = '';
-  renderRecordsView();
+  renderRecordsSection();
   els.searchInput.focus();
 }
 
@@ -857,20 +1033,24 @@ function bindEvents() {
   // Search box
   els.searchInput.addEventListener('input', () => {
     state.searchQuery = els.searchInput.value;
-    renderRecordsView();
+    renderRecordsSection();
   });
   els.searchClearBtn.addEventListener('click', clearSearch);
   els.clearSearchEmptyBtn.addEventListener('click', clearSearch);
 
   // View tabs
   els.tabRecords.addEventListener('click', () => {
-    state.view = 'records';
+    setView('records');
     closePopovers();
     renderWorkspace();
   });
-
+  els.tabBoard.addEventListener('click', () => {
+    setView('board');
+    closePopovers();
+    renderWorkspace();
+  });
   els.tabTrash.addEventListener('click', async () => {
-    state.view = 'trash';
+    setView('trash');
     closePopovers();
     renderWorkspace();
     try {
@@ -881,10 +1061,56 @@ function bindEvents() {
       }
     }
   });
-
   els.backToRecordsBtn.addEventListener('click', () => {
-    state.view = 'records';
+    setView('records');
     renderWorkspace();
+  });
+
+  // Board controls
+  els.boardFieldSelect.addEventListener('change', () => {
+    setBoardFieldId(els.boardFieldSelect.value);
+    renderRecordsSection();
+  });
+  els.boardOpenFieldsBtn.addEventListener('click', openFieldsManager);
+  els.boardQuickSetupBtn.addEventListener('click', async () => {
+    els.boardQuickSetupBtn.disabled = true;
+    try {
+      if (state.fields.length === 0) {
+        await api.createField({ name: 'Megnevezés', type: 'text', required: true, options: [] });
+      }
+      const hasName = state.fields.some((f) => f.name.toLowerCase() === 'állapot');
+      const created = await api.createField({
+        name: hasName ? 'Folyamat állapota' : 'Állapot',
+        type: 'select',
+        required: false,
+        options: ['Beérkezett', 'Folyamatban', 'Kész', 'Elküldve'],
+      });
+      setBoardFieldId(created?.field?.id || '');
+      await loadActiveData();
+      showToast('Alapértelmezett folyamat létrehozva.', 'success');
+    } catch (err) {
+      if (err.status !== 401) {
+        showToast(err.message || 'Nem sikerült létrehozni a folyamatot.', 'error');
+      }
+    } finally {
+      els.boardQuickSetupBtn.disabled = false;
+    }
+  });
+  els.boardAddColumnBtn.addEventListener('click', () => {
+    if (!currentBoardField) return;
+    const field = currentBoardField;
+    openColumnNameModal({
+      mode: 'create',
+      onSubmit: async (colName) => {
+        if ((field.options || []).some((o) => o.toLowerCase() === colName.toLowerCase())) {
+          throw new Error('Már létezik ilyen nevű oszlop.');
+        }
+        const nextOpts = [...(field.options || []), colName];
+        await api.updateFieldOptions(field.id, { options: nextOpts });
+        await loadActiveData();
+        showToast('Új oszlop hozzáadva.', 'success');
+      },
+    });
   });
 
   // Toolbar buttons
@@ -892,7 +1118,7 @@ function bindEvents() {
     closePopovers();
     openAddRecord();
   });
-  els.emptyAddRecordBtn.addEventListener('click', openAddRecord);
+  els.emptyAddRecordBtn.addEventListener('click', () => openAddRecord());
   els.manageFieldsBtn.addEventListener('click', () => {
     closePopovers();
     openFieldsManager();
@@ -910,7 +1136,6 @@ function bindEvents() {
       els.sortByBtn.setAttribute('aria-expanded', 'true');
     }
   });
-
   els.sortDirAsc.addEventListener('click', () => {
     setSortConfig(state.sortConfig.key, 'asc');
     renderWorkspace();
@@ -935,7 +1160,6 @@ function bindEvents() {
       els.settingsMenuBtn.setAttribute('aria-expanded', 'true');
     }
   });
-
   els.menuRenameApp.addEventListener('click', () => {
     closePopovers();
     openRenameAppModal({
@@ -948,7 +1172,6 @@ function bindEvents() {
       },
     });
   });
-
   els.menuManageAuth.addEventListener('click', () => {
     closePopovers();
     openPartiesAuthModal({
@@ -967,7 +1190,6 @@ function bindEvents() {
       },
     });
   });
-
   els.menuExportCsv.addEventListener('click', async () => {
     closePopovers();
     try {
@@ -979,7 +1201,17 @@ function bindEvents() {
       }
     }
   });
-
+  els.menuBackupJson.addEventListener('click', async () => {
+    closePopovers();
+    try {
+      await api.downloadBackupJson();
+      showToast('A teljes biztonsági mentés letöltése elindult.', 'success');
+    } catch (err) {
+      if (err.status !== 401) {
+        showToast(err.message || 'Nem sikerült letölteni a mentést.', 'error');
+      }
+    }
+  });
   els.menuNetworkInfo.addEventListener('click', async () => {
     closePopovers();
     try {
@@ -994,7 +1226,6 @@ function bindEvents() {
       }
     }
   });
-
   els.menuLogout.addEventListener('click', async () => {
     closePopovers();
     try {
@@ -1005,7 +1236,7 @@ function bindEvents() {
     forceLogoutToLogin('');
   });
 
-  // Close popovers on outside click / Escape
+  // Close popovers on outside click / Escape + keyboard shortcuts (/ and n)
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.menu-anchor')) {
       closePopovers();
@@ -1014,6 +1245,24 @@ function bindEvents() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       closePopovers();
+      return;
+    }
+    if (!state.authStatus.authenticated || !els.modalRoot.classList.contains('hidden')) {
+      return;
+    }
+    const tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) {
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    if (e.key === '/' && state.view !== 'trash' && state.fields.length > 0) {
+      e.preventDefault();
+      els.searchInput.focus();
+      els.searchInput.select();
+    } else if ((e.key === 'n' || e.key === 'N') && state.view !== 'trash' && state.fields.length > 0) {
+      e.preventDefault();
+      openAddRecord();
     }
   });
 }

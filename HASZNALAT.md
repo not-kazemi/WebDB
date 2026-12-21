@@ -91,9 +91,12 @@ A `WebDB.exe` mellett automatikusan létrejönnek a következő fájlok:
 
 ## 7. Használati tippek
 
-- **Keresés:** Az eszköztáron lévő keresőmező ékezet-érzéketlenül keres minden mezőben és a módosító felek nevében (pl. az `arviz` megtalálja az `Árvíztűrő` bejegyzéseket is).
+- **Táblázat és Folyamat nézet:** A felső váltóval azonnal átválthat a klasszikus **Táblázat** és a kártyás **Folyamat** (Kanban) nézet között — ugyanazt a közös adatbázist látja mindkettőben. A **Folyamat** nézet bármelyik **Legördülő lista** mező értékeit oszlopokként jeleníti meg (ha még nincs ilyen, egyetlen kattintással létrehozható a *Beérkezett, Folyamatban, Kész, Elküldve* kezdő oszlopsor).
+- **Oszlopok és kártyák kezelése:** Húzza a kártyákat az oszlopok között (vagy használja a `←` / `→` gombokat telefonon), adjon hozzá kártyát közvetlenül az oszlop alján a **`+ Új kártya`** gombbal, és a fejléc menüjéből nevezze át, rendezze át, csukja össze vagy távolítsa el az oszlopokat. Átnevezéskor az oszlopban lévő kártyák automatikusan frissülnek; eltávolításkor nem törlődnek, hanem a **Besorolatlan** oszlopba kerülnek.
+- **Keresés és gyorsbillentyűk:** Az eszköztáron lévő keresőmező ékezet-érzéketlenül keres minden mezőben és a módosító felek nevében (pl. az `arviz` megtalálja az `Árvíztűrő` bejegyzéseket is). A **`/`** billentyű a keresőbe ugrik, az **`N`** megnyitja az új sor ablakot.
 - **Rendezés:** Kattintson a **`Rendezés...`** gombra (vagy közvetlenül bármelyik oszlop fejlécére) a növekvő/csökkenő rendezéshez. A magyar ékezetes betűk (á, é, í, ó, ö, ő, ú, ü, ű) a magyar ábécé szerint rendeződnek.
+- **Másolás és visszavonás:** A sor szerkesztési ablakában a **Másolás** gombbal egy kattintással létrehozhat hasonló új sort; eltávolítás után pedig a felugró értesítésben lévő **Visszavonás** gombbal azonnal visszahozható a sor.
 - **Ütközésvédelem:** Ha mindkét fél egyszerre nyitja meg és módosítja ugyanazt a sort, a később mentő fél figyelmeztetést kap a felülírás helyett, és egyetlen kattintással betöltheti a friss adatokat.
 - **Változások követése:** A sor szerkesztési ablakában látható, ki és mikor hozta létre, illetve módosította utoljára; a **Lomtár** nézetben pedig megjelenik, ki távolította el a sort.
-- **Exportálás Excelbe:** A **Beállítások → Exportálás (Excel / CSV)** menüponttal letölthető egy magyar Excel-kompatibilis `.csv` fájl (UTF-8 BOM és `;` elválasztó, így az ékezetes betűk és számok hibátlanul nyílnak meg).
+- **Exportálás és teljes mentés:** A **Beállítások → Exportálás (Excel / CSV)** magyar Excel-kompatibilis `.csv` fájlt tölt le (UTF-8 BOM és `;` elválasztó), a **Beállítások → Teljes mentés (.json)** pedig egyetlen fájlba menti az összes mezőt, aktív sort és a lomtár történetét (jelszavak nélkül).
 - **Világos / Sötét mód:** A fejlécben lévő gombbal bármikor válthat világos és sötét megjelenés között (a böngésző megjegyzi a választást).

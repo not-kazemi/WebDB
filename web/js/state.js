@@ -1,12 +1,13 @@
 const THEME_KEY = 'webdb_theme';
 const SORT_KEY = 'webdb_sort';
+const VIEW_KEY = 'webdb_view';
+const BOARD_FIELD_KEY = 'webdb_board_field';
+const COLLAPSED_COLS_KEY = 'webdb_collapsed_cols';
 
 function loadInitialTheme() {
   try {
     const saved = localStorage.getItem(THEME_KEY);
-    if (saved === 'light' || saved === 'dark') {
-      return saved;
-    }
+    if (saved === 'light' || saved === 'dark') return saved;
   } catch {
     // ignore storage errors
   }
@@ -23,9 +24,40 @@ function loadInitialSort() {
       }
     }
   } catch {
-    // ignore storage errors
+    // ignore
   }
   return { key: '__createdAt', dir: 'desc' };
+}
+
+function loadInitialView() {
+  try {
+    const saved = localStorage.getItem(VIEW_KEY);
+    if (saved === 'board' || saved === 'records') return saved;
+  } catch {
+    // ignore
+  }
+  return 'records';
+}
+
+function loadInitialBoardField() {
+  try {
+    return localStorage.getItem(BOARD_FIELD_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function loadInitialCollapsedCols() {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_COLS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return {};
 }
 
 export const state = {
@@ -34,7 +66,9 @@ export const state = {
   parties: [],
   searchQuery: '',
   theme: loadInitialTheme(),
-  view: 'records', // 'records' | 'trash'
+  view: loadInitialView(), // 'records' | 'board' | 'trash'
+  boardFieldId: loadInitialBoardField(),
+  collapsedColumns: loadInitialCollapsedCols(),
   sortConfig: loadInitialSort(),
   fields: [],
   records: [],
@@ -60,6 +94,44 @@ export function setPartyState(currentParty, parties) {
         state.currentParty = { ...state.currentParty, name: updated.name };
       }
     }
+  }
+}
+
+export function setView(viewName) {
+  state.view = viewName === 'board' || viewName === 'trash' ? viewName : 'records';
+  if (state.view === 'records' || state.view === 'board') {
+    try {
+      localStorage.setItem(VIEW_KEY, state.view);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function setBoardFieldId(fieldId) {
+  state.boardFieldId = fieldId || '';
+  try {
+    localStorage.setItem(BOARD_FIELD_KEY, state.boardFieldId);
+  } catch {
+    // ignore
+  }
+}
+
+export function isColumnCollapsed(fieldId, colKey) {
+  return Boolean(state.collapsedColumns[`${fieldId}::${colKey}`]);
+}
+
+export function toggleCollapsedColumn(fieldId, colKey) {
+  const k = `${fieldId}::${colKey}`;
+  if (state.collapsedColumns[k]) {
+    delete state.collapsedColumns[k];
+  } else {
+    state.collapsedColumns[k] = true;
+  }
+  try {
+    localStorage.setItem(COLLAPSED_COLS_KEY, JSON.stringify(state.collapsedColumns));
+  } catch {
+    // ignore
   }
 }
 
@@ -92,9 +164,7 @@ export function setSortConfig(key, dir) {
 
 export function resetSortIfFieldMissing() {
   const k = state.sortConfig.key;
-  if (k === '__createdAt' || k === '__updatedAt') {
-    return;
-  }
+  if (k === '__createdAt' || k === '__updatedAt') return;
   if (!state.fields.some((f) => f.id === k)) {
     setSortConfig('__createdAt', 'desc');
   }

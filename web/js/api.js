@@ -89,6 +89,8 @@ export const api = {
     request(`/api/fields/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
   reorderFields: (orderedIds) =>
     request('/api/fields/reorder', { method: 'PUT', body: JSON.stringify({ orderedIds }) }),
+  updateFieldOptions: (id, payload) =>
+    request(`/api/fields/${encodeURIComponent(id)}/options`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteField: (id) =>
     request(`/api/fields/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
@@ -105,33 +107,41 @@ export const api = {
   getServerInfo: () => request('/api/server-info', { method: 'GET' }),
 
   downloadExportCsv: async () => {
-    let response;
-    try {
-      response = await fetch('/api/export.csv', { method: 'GET', credentials: 'same-origin' });
-    } catch {
-      throw new Error('Nem sikerült elérni a szervert. Ellenőrizze a hálózati kapcsolatot.');
-    }
-    if (response.status === 401 && unauthorizedHandler) {
-      unauthorizedHandler('A munkamenet lejárt. Kérjük, jelentkezzen be újra.');
-      const err = new Error('A munkamenet lejárt.');
-      err.status = 401;
-      throw err;
-    }
-    if (!response.ok) {
-      throw new Error('Nem sikerült letölteni az exportfájlt.');
-    }
-    const blob = await response.blob();
-    const filename = parseFilenameFromHeader(response.headers.get('Content-Disposition'));
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    await downloadAuthenticatedBlob('/api/export.csv', 'adatbazis.csv');
+  },
+
+  downloadBackupJson: async () => {
+    await downloadAuthenticatedBlob('/api/backup.json', 'adatbazis_mentes.json');
   },
 };
+
+async function downloadAuthenticatedBlob(path, fallbackName) {
+  let response;
+  try {
+    response = await fetch(path, { method: 'GET', credentials: 'same-origin' });
+  } catch {
+    throw new Error('Nem sikerült elérni a szervert. Ellenőrizze a hálózati kapcsolatot.');
+  }
+  if (response.status === 401 && unauthorizedHandler) {
+    unauthorizedHandler('A munkamenet lejárt. Kérjük, jelentkezzen be újra.');
+    const err = new Error('A munkamenet lejárt.');
+    err.status = 401;
+    throw err;
+  }
+  if (!response.ok) {
+    throw new Error('Nem sikerült letölteni a fájlt.');
+  }
+  const blob = await response.blob();
+  const filename = parseFilenameFromHeader(response.headers.get('Content-Disposition')) || fallbackName;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 export function connectEvents({ onStatus, onDataChanged, onFieldsChanged, onSettingsChanged, onAuthInvalidated }) {
   const es = new EventSource('/api/events', { withCredentials: true });

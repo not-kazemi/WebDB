@@ -14,8 +14,12 @@ Modern, **100% magyar nyelvű**, külső függőségektől mentes, saját gépen
   - Egyidejű szerkesztésnél a program `409 Conflict` figyelmeztetést ad a néma felülírás helyett.
   - Az eltávolítás megerősítést kér, és a sort külön biztonsági fájlba (`biztonsagi_mentes/torolt_adatok_mentes.json`) valamint megmásíthatatlan naplófájlba (`biztonsagi_mentes/torlesi_naplo.jsonl`) menti.
   - A **Lomtár** nézetből bármelyik eltávolított sor egyetlen kattintással visszaállítható.
-- **Automatikus napi mentések**: `biztonsagi_mentes/napi_mentesek/` mappában az utolsó 30 nap pillanatképei.
-- **Ékezet-érzéketlen keresés, „Rendezés...” gomb és kattintható oszlopfejlécek**: pontos magyar ábécé-sorrenddel.
+- **Két nézet egy közös adatbázisra — `Táblázat` és `Folyamat` (Kanban)**:
+  - A klasszikus táblázat mellett bármelyik legördülő lista mező értékei áthúzható oszlopokként jelennek meg (pl. *Beérkezett → Folyamatban → Kész → Elküldve*).
+  - Közvetlen **`+ Új kártya`** hozzáadás oszloponként, oszlop-átnevezés (kártyák automatikus átmigrálásával), átrendezés, összecsukás, valamint `←`/`→` gyorsmozgató gombok.
+- **Automatikus napi mentések és teljes JSON mentés**: `biztonsagi_mentes/napi_mentesek/` mappában az utolsó 30 nap pillanatképei, plusz **Beállítások → Teljes mentés (.json)** (jelszavak nélkül).
+- **Sor másolása és Visszavonás**: egykattintásos másolás szerkesztéskor, valamint **Visszavonás** gomb az eltávolítási értesítésben.
+- **Ékezet-érzéketlen keresés, „Rendezés...” gomb, gyorsbillentyűk (`/` keresés, `N` új sor) és kattintható oszlopfejlécek**: pontos magyar ábécé-sorrenddel.
 - **Excel-kompatibilis CSV export** (**Beállítások → Exportálás (Excel / CSV)**): UTF-8 BOM, `;` elválasztó, képlet-védelem.
 - **Valós idejű szinkron (SSE)**, **Világos / Sötét mód** váltó, és biztonságos elfelejtett-jelszó visszaállítás (`--reset-passcode`).
 

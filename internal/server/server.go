@@ -76,12 +76,14 @@ func New(st *store.Store, broker *realtime.Broker, webFS fs.FS, port int, dataDi
 	mux.HandleFunc("POST /api/trash/{id}/restore", s.requireAuth(s.handleRestoreTrash))
 	mux.HandleFunc("POST /api/fields", s.requireAuth(s.handleCreateField))
 	mux.HandleFunc("PUT /api/fields/reorder", s.requireAuth(s.handleReorderFields))
+	mux.HandleFunc("PUT /api/fields/{id}/options", s.requireAuth(s.handleUpdateFieldOptions))
 	mux.HandleFunc("PUT /api/fields/{id}", s.requireAuth(s.handleUpdateField))
 	mux.HandleFunc("DELETE /api/fields/{id}", s.requireAuth(s.handleDeleteField))
 	mux.HandleFunc("POST /api/records", s.requireAuth(s.handleCreateRecord))
 	mux.HandleFunc("PUT /api/records/{id}", s.requireAuth(s.handleUpdateRecord))
 	mux.HandleFunc("DELETE /api/records/{id}", s.requireAuth(s.handleDeleteRecord))
 	mux.HandleFunc("GET /api/export.csv", s.requireAuth(s.handleExportCSV))
+	mux.HandleFunc("GET /api/backup.json", s.requireAuth(s.handleBackupJSON))
 	mux.HandleFunc("GET /api/server-info", s.requireAuth(s.handleServerInfo))
 	mux.HandleFunc("GET /api/events", s.requireAuth(s.handleEvents))
 
@@ -466,6 +468,41 @@ func (s *Server) handleReorderFields(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"fields": s.store.ListActiveFields()})
 }
 
+func (s *Server) handleUpdateFieldOptions(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	var body struct {
+		Options      []string          `json:"options"`
+		RenameMap    map[string]string `json:"renameMap"`
+		ClearRemoved bool              `json:"clearRemoved"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	field, migrated, err := s.store.UpdateFieldOptions(id, body.Options, body.RenameMap, body.ClearRemoved)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			writeError(w, http.StatusNotFound, "A módosítandó mező nem található.")
+		case errors.Is(err, store.ErrValidation):
+			writeError(w, http.StatusBadRequest, store.ValidationMessage(err))
+		default:
+			writeError(w, http.StatusInternalServerError, "Nem sikerült módosítani az oszlopokat.")
+		}
+		return
+	}
+
+	s.broker.Publish("fields_changed", map[string]any{"action": "options", "id": id})
+	if migrated > 0 {
+		s.broker.Publish("data_changed", map[string]any{"action": "migrate_options", "id": id})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"field":           field,
+		"migratedRecords": migrated,
+	})
+}
+
 func (s *Server) handleDeleteField(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	if err := s.store.ArchiveField(id); err != nil {
@@ -696,6 +733,32 @@ func (s *Server) handleExportCSV(w http.ResponseWriter, r *http.Request) {
 	utf8Name := fmt.Sprintf("%s_%s.csv", appName, dateSuffix)
 
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q; filename*=UTF-8''%s", asciiName, url.PathEscape(utf8Name)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf.Bytes())
+}
+
+func (s *Server) handleBackupJSON(w http.ResponseWriter, r *http.Request) {
+	payload := s.store.ExportFullBackup()
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(payload); err != nil {
+		writeError(w, http.StatusInternalServerError, "Nem sikerült elkészíteni a mentési fájlt.")
+		return
+	}
+
+	appName := s.store.AppName()
+	if appName == "" {
+		appName = "adatbazis"
+	}
+	dateSuffix := time.Now().Format("2006-01-02")
+	asciiName := fmt.Sprintf("%s_mentes_%s.json", sanitizeFilenameASCII(appName), dateSuffix)
+	utf8Name := fmt.Sprintf("%s_mentes_%s.json", appName, dateSuffix)
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q; filename*=UTF-8''%s", asciiName, url.PathEscape(utf8Name)))
 	w.WriteHeader(http.StatusOK)

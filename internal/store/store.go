@@ -1518,3 +1518,116 @@ func (s *Store) RestoreRecord(id, actor string) (Record, error) {
 
 	return cloneRecord(restored), nil
 }
+
+// UpdateFieldOptions updates options for a select field and atomically migrates matching active records.
+func (s *Store) UpdateFieldOptions(id string, options []string, renameMap map[string]string, clearRemoved bool) (Field, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := -1
+	for i, f := range s.db.Fields {
+		if f.ID == id && !f.Archived {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return Field{}, 0, ErrNotFound
+	}
+	if s.db.Fields[idx].Type != FieldSelect {
+		return Field{}, 0, validationError("ez a művelet csak legördülő lista mezőnél használható")
+	}
+
+	cleanedOpts := cleanOptions(options)
+	if len(cleanedOpts) == 0 {
+		return Field{}, 0, validationError("legalább egy oszlopnak (opciónak) maradnia kell")
+	}
+
+	allowed := make(map[string]struct{}, len(cleanedOpts))
+	for _, opt := range cleanedOpts {
+		allowed[opt] = struct{}{}
+	}
+
+	prevFields := make([]Field, len(s.db.Fields))
+	copy(prevFields, s.db.Fields)
+	prevRecords := make([]Record, len(s.db.Records))
+	for i, r := range s.db.Records {
+		prevRecords[i] = cloneRecord(r)
+	}
+
+	migratedCount := 0
+	for i := range s.db.Records {
+		rec := &s.db.Records[i]
+		raw, exists := rec.Values[id]
+		if !exists {
+			continue
+		}
+		strVal, ok := raw.(string)
+		if !ok || strings.TrimSpace(strVal) == "" {
+			continue
+		}
+		changed := false
+		if renameMap != nil {
+			if target, found := renameMap[strVal]; found {
+				trimmedTarget := strings.TrimSpace(target)
+				if _, valid := allowed[trimmedTarget]; valid && trimmedTarget != strVal {
+					rec.Values[id] = trimmedTarget
+					strVal = trimmedTarget
+					changed = true
+				}
+			}
+		}
+		if clearRemoved {
+			if _, ok := allowed[strVal]; !ok {
+				rec.Values[id] = ""
+				changed = true
+			}
+		}
+		if changed {
+			rec.UpdatedAt = time.Now().UTC()
+			migratedCount++
+		}
+	}
+
+	updated := s.db.Fields[idx]
+	updated.Options = cleanedOpts
+	updated.UpdatedAt = time.Now().UTC()
+	s.db.Fields[idx] = updated
+
+	if err := writeJSONAtomic(s.dbPath, &s.db); err != nil {
+		s.db.Fields = prevFields
+		s.db.Records = prevRecords
+		return Field{}, 0, err
+	}
+	s.maybeWriteDailyBackupLocked(time.Now())
+	return cloneField(updated), migratedCount, nil
+}
+
+// ExportFullBackup returns a credential-free backup snapshot containing schema, active records, and trash history.
+func (s *Store) ExportFullBackup() map[string]any {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	fields := make([]Field, len(s.db.Fields))
+	for i, f := range s.db.Fields {
+		fields[i] = cloneField(f)
+	}
+	records := make([]Record, len(s.db.Records))
+	for i, r := range s.db.Records {
+		records[i] = cloneRecord(r)
+	}
+	trash := make([]DeletedRecord, len(s.trash.Items))
+	for i, item := range s.trash.Items {
+		trash[i] = cloneDeletedRecord(item)
+	}
+
+	return map[string]any{
+		"schemaVersion": currentSchemaVersion,
+		"exportedAt":    time.Now().UTC().Format(time.RFC3339),
+		"appName":       s.auth.AppName,
+		"fields":        fields,
+		"records":       records,
+		"trash":         trash,
+	}
+}
+

@@ -168,7 +168,8 @@
           </div>
 
           <nav class="view-switcher" aria-label="Nézetek">
-            <button id="tab-records" type="button" class="view-tab active" aria-pressed="true">Adatbázis</button>
+            <button id="tab-records" type="button" class="view-tab active" aria-pressed="true">Táblázat</button>
+            <button id="tab-board" type="button" class="view-tab" aria-pressed="false">Folyamat</button>
             <button id="tab-trash" type="button" class="view-tab" aria-pressed="false">
               Lomtár <span id="trash-count-badge" class="count-badge">0</span>
             </button>
@@ -193,6 +194,7 @@
                 <button id="menu-rename-app" type="button" class="menu-item" role="menuitem">Név módosítása</button>
                 <button id="menu-manage-auth" type="button" class="menu-item" role="menuitem">Jelszavak és felek</button>
                 <button id="menu-export-csv" type="button" class="menu-item" role="menuitem">Exportálás (Excel / CSV)</button>
+                <button id="menu-backup-json" type="button" class="menu-item" role="menuitem">Teljes mentés (.json)</button>
                 <button id="menu-network-info" type="button" class="menu-item" role="menuitem">Hálózati elérés (Wi-Fi)</button>
                 <div class="menu-separator" role="separator"></div>
                 <button id="menu-logout" type="button" class="menu-item menu-item-danger" role="menuitem">Kijelentkezés</button>
@@ -203,7 +205,7 @@
       </header>
 
       <main class="main-content">
-        <!-- Aktív adatbázis nézet -->
+        <!-- Aktív adatbázis / folyamat nézet -->
         <section id="records-view" class="content-section" aria-labelledby="page-heading">
           <div class="section-heading-row">
             <div>
@@ -211,7 +213,7 @@
               <p id="records-meta" class="page-subtitle">0 sor · 0 mező</p>
             </div>
 
-            <div class="toolbar-actions">
+            <div id="records-toolbar" class="toolbar-actions">
               <div id="search-wrap" class="search-box hidden">
                 <svg class="search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="11" cy="11" r="7"/>
@@ -221,7 +223,7 @@
                 <button id="search-clear-btn" type="button" class="search-clear-btn hidden" aria-label="Keresés törlése" title="Törlés">×</button>
               </div>
 
-              <button id="add-record-btn" type="button" class="btn btn-primary">
+              <button id="add-record-btn" type="button" class="btn btn-primary" title="Új sor (N)">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
                   <path d="M12 5v14M5 12h14"/>
                 </svg>
@@ -315,6 +317,43 @@
                 <tbody id="records-tbody"></tbody>
               </table>
             </div>
+          </div>
+
+          <div id="board-container" class="hidden">
+            <div id="board-no-select" class="surface-card empty-state hidden">
+              <div class="empty-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="4" width="5" height="16" rx="1.2"/>
+                  <rect x="10" y="4" width="5" height="11" rx="1.2"/>
+                  <rect x="17" y="4" width="4" height="14" rx="1.2"/>
+                </svg>
+              </div>
+              <h2 class="empty-title">Nincs állapot vagy kategória oszlop</h2>
+              <p class="empty-text">
+                A folyamat nézet bármelyik <strong>Legördülő lista</strong> típusú mező értékeit oszlopokként jeleníti meg, amelyek között áthúzhatja a kártyákat.
+              </p>
+              <div class="empty-actions">
+                <button id="board-quick-setup-btn" type="button" class="btn btn-primary">
+                  + Alapértelmezett folyamat létrehozása
+                </button>
+                <button id="board-open-fields-btn" type="button" class="btn btn-secondary">
+                  Mezők kezelése
+                </button>
+              </div>
+            </div>
+
+            <div id="board-subbar" class="board-subbar hidden">
+              <div id="board-field-selector-wrap" class="board-field-selector hidden">
+                <label for="board-field-select">Csoportosítás:</label>
+                <select id="board-field-select"></select>
+              </div>
+              <span class="board-tip">Húzza a kártyákat az oszlopok között, vagy használja a ← → gombokat</span>
+              <button id="board-add-column-btn" type="button" class="btn btn-secondary btn-sm">
+                + Új oszlop
+              </button>
+            </div>
+
+            <div id="board-columns" class="board-columns hidden"></div>
           </div>
         </section>
 

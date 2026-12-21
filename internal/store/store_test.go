@@ -327,3 +327,77 @@ func TestPruneDailyBackups(t *testing.T) {
 		t.Fatalf("expected oldest retained file to be 2026-01-06, got %s", entries[0].Name())
 	}
 }
+
+func TestUpdateFieldOptionsMigrationAndFullBackup(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	if _, _, err := st.SetupPasscode(SetupInput{
+		AppName:        "Közös folyamat",
+		Party1Name:     "1. fél",
+		Party1Passcode: "titok1234",
+	}, "127.0.0.1"); err != nil {
+		t.Fatalf("SetupPasscode failed: %v", err)
+	}
+
+	fTitle, _ := st.CreateField("Megnevezés", FieldText, true, nil)
+	fStage, err := st.CreateField("Állapot", FieldSelect, false, []string{"Beérkezett", "Folyamatban", "Kész"})
+	if err != nil {
+		t.Fatalf("CreateField select failed: %v", err)
+	}
+
+	// Non-select field must fail UpdateFieldOptions
+	if _, _, err := st.UpdateFieldOptions(fTitle.ID, []string{"A"}, nil, false); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected validation error for non-select field, got %v", err)
+	}
+	// Empty options list must fail
+	if _, _, err := st.UpdateFieldOptions(fStage.ID, []string{}, nil, false); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected validation error for empty options, got %v", err)
+	}
+
+	r1, _ := st.CreateRecord(map[string]any{fTitle.ID: "Első", fStage.ID: "Folyamatban"}, "1. fél")
+	r2, _ := st.CreateRecord(map[string]any{fTitle.ID: "Második", fStage.ID: "Kész"}, "1. fél")
+
+	// Rename "Folyamatban" -> "Folyamatban lévő" and add "Elküldve"
+	updated, migrated, err := st.UpdateFieldOptions(
+		fStage.ID,
+		[]string{"Beérkezett", "Folyamatban lévő", "Kész", "Elküldve"},
+		map[string]string{"Folyamatban": "Folyamatban lévő"},
+		false,
+	)
+	if err != nil || migrated != 1 || len(updated.Options) != 4 {
+		t.Fatalf("rename/add options failed: migrated=%d opts=%v err=%v", migrated, updated.Options, err)
+	}
+	got1, _ := st.GetRecord(r1.ID)
+	if got1.Values[fStage.ID] != "Folyamatban lévő" {
+		t.Fatalf("expected r1 migrated to 'Folyamatban lévő', got %#v", got1.Values[fStage.ID])
+	}
+
+	// Remove "Kész" with clearRemoved=true -> r2 value becomes "" without deleting r2
+	_, migrated, err = st.UpdateFieldOptions(
+		fStage.ID,
+		[]string{"Beérkezett", "Folyamatban lévő", "Elküldve"},
+		nil,
+		true,
+	)
+	if err != nil || migrated != 1 {
+		t.Fatalf("remove option failed: migrated=%d err=%v", migrated, err)
+	}
+	got2, ok := st.GetRecord(r2.ID)
+	if !ok || got2.Values[fStage.ID] != "" {
+		t.Fatalf("expected r2 still present with cleared stage, got ok=%v val=%#v", ok, got2.Values[fStage.ID])
+	}
+
+	// Soft-delete r2 and verify ExportFullBackup excludes credentials
+	_, _ = st.SoftDeleteRecord(r2.ID, "1. fél")
+	backup := st.ExportFullBackup()
+	if backup["appName"] != "Közös folyamat" {
+		t.Fatalf("unexpected backup appName: %#v", backup["appName"])
+	}
+	raw, _ := json.Marshal(backup)
+	if strings.Contains(string(raw), "passcodeHash") || strings.Contains(string(raw), "sessions") {
+		t.Fatal("ExportFullBackup must never include passcode hashes or sessions")
+	}
+}

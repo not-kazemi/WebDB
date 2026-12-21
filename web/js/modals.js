@@ -120,10 +120,11 @@ function renderDynamicFieldInput(field, rawValue) {
   `;
 }
 
-export function openRecordModal({ fields, record = null, onSubmit, onReloadRecord }) {
+export function openRecordModal({ fields, record = null, initialValues = null, onSubmit, onReloadRecord, onDuplicate }) {
   const isEdit = Boolean(record);
+  const seed = isEdit ? record?.values : initialValues;
   const fieldsHtml = fields
-    .map((f) => renderDynamicFieldInput(f, record?.values?.[f.id]))
+    .map((f) => renderDynamicFieldInput(f, seed?.[f.id]))
     .join('');
 
   let auditHtml = '';
@@ -137,6 +138,21 @@ export function openRecordModal({ fields, record = null, onSubmit, onReloadRecor
       </div>
     `;
   }
+
+  const footerHtml = isEdit
+    ? `
+      <div class="modal-footer-group">
+        ${onDuplicate ? '<button id="record-duplicate-btn" type="button" class="btn btn-ghost btn-sm">Másolás</button>' : ''}
+      </div>
+      <div class="modal-footer-group">
+        <button type="button" class="btn btn-secondary" data-modal-close>Mégse</button>
+        <button id="record-save-btn" type="submit" form="record-form" class="btn btn-primary">Módosítások mentése</button>
+      </div>
+    `
+    : `
+      <button type="button" class="btn btn-secondary" data-modal-close>Mégse</button>
+      <button id="record-save-btn" type="submit" form="record-form" class="btn btn-primary">Sor hozzáadása</button>
+    `;
 
   const dialog = openModalShell({
     id: 'modal-record',
@@ -154,14 +170,16 @@ export function openRecordModal({ fields, record = null, onSubmit, onReloadRecor
         <div id="record-form-error" class="form-error hidden" role="alert"></div>
       </form>
     `,
-    footerHtml: `
-      <button type="button" class="btn btn-secondary" data-modal-close>Mégse</button>
-      <button id="record-save-btn" type="submit" form="record-form" class="btn btn-primary">
-        ${isEdit ? 'Módosítások mentése' : 'Sor hozzáadása'}
-      </button>
-    `,
+    footerHtml,
     focusSelector: fields[0] ? `#rec-field-${fields[0].id}` : null,
   });
+
+  if (isEdit && onDuplicate) {
+    dialog.querySelector('.modal-footer')?.classList.add('modal-footer-split');
+    dialog.querySelector('#record-duplicate-btn')?.addEventListener('click', () => {
+      onDuplicate(record);
+    });
+  }
 
   const form = dialog.querySelector('#record-form');
   const errBox = dialog.querySelector('#record-form-error');
@@ -843,6 +861,105 @@ export function openRenameAppModal({ currentName, onSubmit }) {
       errBox.textContent = err.message || 'Nem sikerült módosítani a nevet.';
       errBox.classList.remove('hidden');
       saveBtn.disabled = false;
+    }
+  });
+}
+
+export function openColumnNameModal({ mode, currentName = '', onSubmit }) {
+  const isRename = mode === 'rename';
+  const dialog = openModalShell({
+    id: 'modal-column-name',
+    title: isRename ? 'Oszlop átnevezése' : 'Új oszlop hozzáadása',
+    bodyHtml: `
+      <form id="column-name-form" novalidate class="stack-form">
+        <div class="form-field">
+          <label for="column-name-input">Oszlop neve</label>
+          <input id="column-name-input" type="text" maxlength="60" value="${escapeHtml(currentName)}" placeholder="pl. Beérkezett, Ellenőrzés, Elküldve">
+          ${isRename ? '<p class="form-hint">Az ebben az oszlopban lévő kártyák automatikusan megkapják az új nevet.</p>' : ''}
+        </div>
+        <div id="column-name-error" class="form-error hidden" role="alert"></div>
+      </form>
+    `,
+    footerHtml: `
+      <button type="button" class="btn btn-secondary" data-modal-close>Mégse</button>
+      <button id="save-column-name-btn" type="submit" form="column-name-form" class="btn btn-primary">
+        ${isRename ? 'Átnevezés mentése' : 'Oszlop hozzáadása'}
+      </button>
+    `,
+    focusSelector: '#column-name-input',
+  });
+
+  const form = dialog.querySelector('#column-name-form');
+  const input = dialog.querySelector('#column-name-input');
+  const errBox = dialog.querySelector('#column-name-error');
+  const saveBtn = dialog.querySelector('#save-column-name-btn');
+
+  if (isRename) {
+    requestAnimationFrame(() => input.select());
+  }
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errBox.classList.add('hidden');
+    const name = input.value.trim();
+    if (!name) {
+      errBox.textContent = 'Az oszlop neve nem lehet üres.';
+      errBox.classList.remove('hidden');
+      input.focus();
+      return;
+    }
+    if (Array.from(name).length > 60) {
+      errBox.textContent = 'Az oszlop neve legfeljebb 60 karakter lehet.';
+      errBox.classList.remove('hidden');
+      input.focus();
+      return;
+    }
+
+    saveBtn.disabled = true;
+    try {
+      await onSubmit(name);
+      closeModal();
+    } catch (err) {
+      errBox.textContent = err.message || 'Nem sikerült menteni az oszlopot.';
+      errBox.classList.remove('hidden');
+      saveBtn.disabled = false;
+    }
+  });
+}
+
+export function openDeleteColumnModal({ columnName, cardCount, onConfirm }) {
+  const note =
+    cardCount > 0
+      ? `Az oszlopban lévő <strong>${escapeHtml(cardCount)} kártya</strong> nem törlődik — a <strong>Besorolatlan</strong> oszlopba kerül.`
+      : 'Az oszlop jelenleg üres.';
+
+  const dialog = openModalShell({
+    id: 'modal-delete-column',
+    title: 'Oszlop eltávolítása',
+    bodyHtml: `
+      <p style="margin:0;">Biztosan el szeretné távolítani a(z) <strong>${escapeHtml(columnName)}</strong> oszlopot?</p>
+      <p class="delete-backup-note">${note}</p>
+      <div id="delete-column-error" class="form-error hidden" role="alert"></div>
+    `,
+    footerHtml: `
+      <button type="button" class="btn btn-secondary" data-modal-close>Mégse</button>
+      <button id="confirm-delete-column-btn" type="button" class="btn btn-danger">Oszlop eltávolítása</button>
+    `,
+    focusSelector: '#confirm-delete-column-btn',
+  });
+
+  const btn = dialog.querySelector('#confirm-delete-column-btn');
+  const errBox = dialog.querySelector('#delete-column-error');
+  btn.addEventListener('click', async () => {
+    errBox.classList.add('hidden');
+    btn.disabled = true;
+    try {
+      await onConfirm();
+      closeModal();
+    } catch (err) {
+      errBox.textContent = err.message || 'Nem sikerült eltávolítani az oszlopot.';
+      errBox.classList.remove('hidden');
+      btn.disabled = false;
     }
   });
 }

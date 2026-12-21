@@ -333,3 +333,67 @@ func TestConflictAttributionTrashAndCSVExport(t *testing.T) {
 		t.Fatalf("expected dailyBackupDir in server-info: %d %#v", resp.StatusCode, infoRes)
 	}
 }
+
+func TestFieldOptionsEndpointAndJSONBackup(t *testing.T) {
+	ts, _ := newTestEnv(t)
+	client := newClient(t)
+
+	doJSON(t, client, http.MethodPost, ts.URL+"/api/auth/setup", map[string]any{
+		"appName":        "Folyamat Teszt",
+		"party1Name":     "1. fél",
+		"party1Passcode": "elso1234",
+	})
+
+	_, fTitleRes := doJSON(t, client, http.MethodPost, ts.URL+"/api/fields", map[string]any{
+		"name":     "Megnevezés",
+		"type":     "text",
+		"required": true,
+	})
+	fTitleID := fTitleRes["field"].(map[string]any)["id"].(string)
+
+	_, fStageRes := doJSON(t, client, http.MethodPost, ts.URL+"/api/fields", map[string]any{
+		"name":    "Állapot",
+		"type":    "select",
+		"options": []string{"Beérkezett", "Folyamatban", "Kész"},
+	})
+	fStageID := fStageRes["field"].(map[string]any)["id"].(string)
+
+	_, recRes := doJSON(t, client, http.MethodPost, ts.URL+"/api/records", map[string]any{
+		"values": map[string]any{
+			fTitleID: "Teszt kártya",
+			fStageID: "Folyamatban",
+		},
+	})
+	recID := recRes["record"].(map[string]any)["id"].(string)
+
+	// Rename option via HTTP API
+	resp, optRes := doJSON(t, client, http.MethodPut, ts.URL+"/api/fields/"+fStageID+"/options", map[string]any{
+		"options":   []string{"Beérkezett", "Munkában", "Kész"},
+		"renameMap": map[string]string{"Folyamatban": "Munkában"},
+	})
+	if resp.StatusCode != http.StatusOK || optRes["migratedRecords"].(float64) != 1 {
+		t.Fatalf("PUT options failed: %d %#v", resp.StatusCode, optRes)
+	}
+
+	_, dataRes := doJSON(t, client, http.MethodGet, ts.URL+"/api/data", nil)
+	records := dataRes["records"].([]any)
+	found := records[0].(map[string]any)
+	if found["id"] != recID || found["values"].(map[string]any)[fStageID] != "Munkában" {
+		t.Fatalf("expected migrated record value 'Munkában', got %#v", found)
+	}
+
+	// Verify /api/backup.json
+	bResp, err := client.Get(ts.URL + "/api/backup.json")
+	if err != nil {
+		t.Fatalf("GET /api/backup.json failed: %v", err)
+	}
+	defer bResp.Body.Close()
+	rawBackup, _ := io.ReadAll(bResp.Body)
+	if bResp.StatusCode != http.StatusOK || !strings.Contains(bResp.Header.Get("Content-Type"), "application/json") {
+		t.Fatalf("unexpected backup response: %d %s", bResp.StatusCode, bResp.Header.Get("Content-Type"))
+	}
+	text := string(rawBackup)
+	if !strings.Contains(text, "Teszt kártya") || strings.Contains(text, "passcodeHash") || strings.Contains(text, "sessions") {
+		t.Fatalf("invalid backup JSON payload: %s", text)
+	}
+}
