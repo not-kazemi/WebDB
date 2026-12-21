@@ -52,3 +52,12 @@ go test -v -race ./...
 # Windows WebDB.exe újrafordítása a dist/ mappába (ikon + segédszkriptek)
 bash scripts/build_windows.sh
 ```
+
+
+
+
+
+
+
+## Közreműködő
+Az alkalmazás fejlesztése a **Google Gemini** és a **Claude** közreműködésével készült.
