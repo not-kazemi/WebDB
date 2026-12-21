@@ -1,0 +1,14 @@
+# Futás közben keletkező adatfájlok és biztonsági mentések (ne kerüljenek Git-be)
+adatbazis.json
+adatbazis.json.elozo
+beallitasok.json
+beallitasok.json.elozo
+biztonsagi_mentes/
+*.tmp
+dist/adatbazis.json
+dist/adatbazis.json.elozo
+dist/beallitasok.json
+dist/beallitasok.json.elozo
+dist/biztonsagi_mentes/
+dist/*.tmp
+webdb-linux
