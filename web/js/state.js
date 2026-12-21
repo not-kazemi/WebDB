@@ -3,6 +3,7 @@ const SORT_KEY = 'webdb_sort';
 const VIEW_KEY = 'webdb_view';
 const BOARD_FIELD_KEY = 'webdb_board_field';
 const COLLAPSED_COLS_KEY = 'webdb_collapsed_cols';
+const SNAPSHOT_KEY = 'webdb_snapshot';
 
 function loadInitialTheme() {
   try {
@@ -74,6 +75,10 @@ export const state = {
   records: [],
   trashItems: [],
   trashCount: 0,
+  trashLoaded: false,
+  syncStatus: 'connecting', // 'connecting' | 'connected' | 'offline' | 'resyncing'
+  isReadOnly: false,
+  snapshotSavedAt: null,
   authStatus: { initialized: false, authenticated: false },
   authBannerMessage: '',
 };
@@ -167,5 +172,76 @@ export function resetSortIfFieldMissing() {
   if (k === '__createdAt' || k === '__updatedAt') return;
   if (!state.fields.some((f) => f.id === k)) {
     setSortConfig('__createdAt', 'desc');
+  }
+}
+
+const VALID_SYNC_STATES = new Set(['connecting', 'connected', 'offline', 'resyncing']);
+
+export function setSyncState(status) {
+  const valid = VALID_SYNC_STATES.has(status) ? status : 'connecting';
+  state.syncStatus = valid;
+  state.isReadOnly = valid === 'offline' || valid === 'resyncing';
+  return state.syncStatus;
+}
+
+export function loadSnapshot() {
+  try {
+    const raw = localStorage.getItem(SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (!Array.isArray(parsed.fields) || !Array.isArray(parsed.records)) return null;
+    return {
+      savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : null,
+      appName: typeof parsed.appName === 'string' ? parsed.appName : '',
+      parties: Array.isArray(parsed.parties) ? parsed.parties : [],
+      fields: parsed.fields,
+      records: parsed.records,
+      trashItems: Array.isArray(parsed.trashItems) ? parsed.trashItems : [],
+      trashCount: Number.isFinite(Number(parsed.trashCount))
+        ? Number(parsed.trashCount)
+        : Array.isArray(parsed.trashItems)
+          ? parsed.trashItems.length
+          : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveSnapshot(override = null) {
+  const src = override || state;
+  let trashItems = Array.isArray(src.trashItems) ? src.trashItems : [];
+  if (!override && !state.trashLoaded && state.trashCount > 0 && trashItems.length === 0) {
+    const existing = loadSnapshot();
+    if (existing?.trashItems?.length) {
+      trashItems = existing.trashItems;
+    }
+  }
+  const savedAt = new Date().toISOString();
+  const snapshot = {
+    savedAt,
+    appName: String(src.appName || ''),
+    parties: Array.isArray(src.parties) ? src.parties : [],
+    fields: Array.isArray(src.fields) ? src.fields : [],
+    records: Array.isArray(src.records) ? src.records : [],
+    trashItems,
+    trashCount: Number(src.trashCount ?? trashItems.length ?? 0),
+  };
+  try {
+    localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(snapshot));
+    state.snapshotSavedAt = savedAt;
+  } catch {
+    // ignore storage quota errors
+  }
+  return snapshot;
+}
+
+export function clearSnapshot() {
+  state.snapshotSavedAt = null;
+  try {
+    localStorage.removeItem(SNAPSHOT_KEY);
+  } catch {
+    // ignore
   }
 }

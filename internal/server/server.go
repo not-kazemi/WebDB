@@ -89,7 +89,10 @@ func New(st *store.Store, broker *realtime.Broker, webFS fs.FS, port int, dataDi
 
 	// Embedded static files
 	fileServer := http.FileServer(http.FS(webFS))
-	mux.Handle("/", fileServer)
+	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		fileServer.ServeHTTP(w, r)
+	}))
 
 	return securityHeaders(mux)
 }

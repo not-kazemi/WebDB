@@ -273,6 +273,17 @@
             </div>
           </div>
 
+          <div id="records-offline-banner" class="offline-banner hidden" role="status" aria-live="polite">
+            <div class="offline-banner-body">
+              <span class="offline-banner-dot" aria-hidden="true"></span>
+              <div class="offline-banner-text">
+                <strong id="records-offline-title">Offline — csak olvasható mód</strong>
+                <span id="records-offline-desc">Nincs kapcsolat a szerverrel. A mentett állapot látható; módosítás az újracsatlakozás után lehetséges.</span>
+              </div>
+            </div>
+            <button id="records-retry-sync-btn" type="button" class="btn btn-secondary btn-sm offline-retry-btn">Újrapróbálás</button>
+          </div>
+
           <div id="records-card" class="surface-card">
             <div id="records-empty-fields" class="empty-state hidden">
               <div class="empty-icon" aria-hidden="true">
@@ -375,6 +386,17 @@
             <button id="back-to-records-btn" type="button" class="btn btn-secondary">
               Vissza az adatbázishoz
             </button>
+          </div>
+
+          <div id="trash-offline-banner" class="offline-banner hidden" role="status" aria-live="polite">
+            <div class="offline-banner-body">
+              <span class="offline-banner-dot" aria-hidden="true"></span>
+              <div class="offline-banner-text">
+                <strong id="trash-offline-title">Offline — csak olvasható mód</strong>
+                <span id="trash-offline-desc">Nincs kapcsolat a szerverrel. A lomtár megtekinthető, de visszaállítás az újracsatlakozás után lehetséges.</span>
+              </div>
+            </div>
+            <button id="trash-retry-sync-btn" type="button" class="btn btn-secondary btn-sm offline-retry-btn">Újrapróbálás</button>
           </div>
 
           <div id="trash-card" class="surface-card">

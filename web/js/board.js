@@ -86,6 +86,7 @@ export function renderBoardView({
   sortConfig,
   boardFieldId,
   isCollapsed,
+  readOnly = false,
   callbacks,
 }) {
   const { selectFields, boardField } = resolveBoardField(fields, boardFieldId);
@@ -171,7 +172,7 @@ export function renderBoardView({
 
       const cardsHtml =
         colRecords.length === 0
-          ? `<div class="board-column-empty">Húzzon ide kártyát</div>`
+          ? `<div class="board-column-empty">${readOnly ? 'Nincs kártya' : 'Húzzon ide kártyát'}</div>`
           : colRecords
               .map((rec) => {
                 const { title, metaItems } = pickCardTitleAndMeta(rec, fields, boardField.id);
@@ -190,8 +191,9 @@ export function renderBoardView({
                       </div>`
                     : '';
                 const actorText = rec.updatedBy || rec.createdBy || '';
+                const disabledAttr = readOnly ? ' disabled' : '';
                 return `
-                  <article class="board-card" draggable="true" data-card-id="${escapeHtml(rec.id)}" data-card-col="${escapeHtml(col.key)}">
+                  <article class="board-card${readOnly ? ' board-card-readonly' : ''}" draggable="${readOnly ? 'false' : 'true'}" data-card-id="${escapeHtml(rec.id)}" data-card-col="${escapeHtml(col.key)}">
                     <div class="board-card-title">${escapeHtml(title)}</div>
                     ${metaHtml}
                     <div class="board-card-footer">
@@ -199,16 +201,16 @@ export function renderBoardView({
                       <div class="board-card-actions">
                         ${
                           prevCol
-                            ? `<button type="button" class="card-act-btn" data-card-move="${escapeHtml(rec.id)}" data-target-col="${escapeHtml(prevCol.key)}" title="Mozgatás balra: ${escapeHtml(prevCol.label)}" aria-label="Mozgatás balra">←</button>`
+                            ? `<button type="button" class="card-act-btn" data-card-move="${escapeHtml(rec.id)}" data-target-col="${escapeHtml(prevCol.key)}" title="Mozgatás balra: ${escapeHtml(prevCol.label)}" aria-label="Mozgatás balra"${disabledAttr}>←</button>`
                             : ''
                         }
                         ${
                           nextCol
-                            ? `<button type="button" class="card-act-btn" data-card-move="${escapeHtml(rec.id)}" data-target-col="${escapeHtml(nextCol.key)}" title="Mozgatás jobbra: ${escapeHtml(nextCol.label)}" aria-label="Mozgatás jobbra">→</button>`
+                            ? `<button type="button" class="card-act-btn" data-card-move="${escapeHtml(rec.id)}" data-target-col="${escapeHtml(nextCol.key)}" title="Mozgatás jobbra: ${escapeHtml(nextCol.label)}" aria-label="Mozgatás jobbra"${disabledAttr}>→</button>`
                             : ''
                         }
-                        <button type="button" class="card-act-btn" data-card-edit="${escapeHtml(rec.id)}" title="Szerkesztés" aria-label="Szerkesztés">✎</button>
-                        <button type="button" class="card-act-btn card-act-danger" data-card-delete="${escapeHtml(rec.id)}" title="Eltávolítás" aria-label="Eltávolítás">×</button>
+                        <button type="button" class="card-act-btn" data-card-edit="${escapeHtml(rec.id)}" title="Szerkesztés" aria-label="Szerkesztés"${disabledAttr}>✎</button>
+                        <button type="button" class="card-act-btn card-act-danger" data-card-delete="${escapeHtml(rec.id)}" title="Eltávolítás" aria-label="Eltávolítás"${disabledAttr}>×</button>
                       </div>
                     </div>
                   </article>
@@ -217,26 +219,26 @@ export function renderBoardView({
               .join('');
 
       const menuKey = `${boardField.id}::${col.key}`;
-      const menuOpen = openColumnMenuKey === menuKey;
+      const menuOpen = !readOnly && openColumnMenuKey === menuKey;
 
       const menuHtml = col.isUncategorized
         ? ''
         : `
           <div class="menu-anchor">
-            <button type="button" class="icon-btn-sm" data-col-menu-toggle="${escapeHtml(menuKey)}" aria-haspopup="menu" aria-expanded="${menuOpen ? 'true' : 'false'}" title="Oszlop műveletek" aria-label="Oszlop műveletek">⋯</button>
+            <button type="button" class="icon-btn-sm" data-col-menu-toggle="${escapeHtml(menuKey)}" aria-haspopup="menu" aria-expanded="${menuOpen ? 'true' : 'false'}" title="Oszlop műveletek" aria-label="Oszlop műveletek"${readOnly ? ' disabled' : ''}>⋯</button>
             <div class="popover-menu column-menu${menuOpen ? '' : ' hidden'}" role="menu">
-              <button type="button" class="menu-item" role="menuitem" data-col-rename="${escapeHtml(col.key)}">Oszlop átnevezése</button>
-              <button type="button" class="menu-item" role="menuitem" data-col-move-left="${escapeHtml(col.key)}" ${col.optionIndex <= 0 ? 'disabled' : ''}>Mozgatás balra</button>
-              <button type="button" class="menu-item" role="menuitem" data-col-move-right="${escapeHtml(col.key)}" ${col.optionIndex >= options.length - 1 ? 'disabled' : ''}>Mozgatás jobbra</button>
+              <button type="button" class="menu-item" role="menuitem" data-col-rename="${escapeHtml(col.key)}"${readOnly ? ' disabled' : ''}>Oszlop átnevezése</button>
+              <button type="button" class="menu-item" role="menuitem" data-col-move-left="${escapeHtml(col.key)}" ${readOnly || col.optionIndex <= 0 ? 'disabled' : ''}>Mozgatás balra</button>
+              <button type="button" class="menu-item" role="menuitem" data-col-move-right="${escapeHtml(col.key)}" ${readOnly || col.optionIndex >= options.length - 1 ? 'disabled' : ''}>Mozgatás jobbra</button>
               <div class="menu-separator" role="separator"></div>
-              <button type="button" class="menu-item menu-item-danger" role="menuitem" data-col-delete="${escapeHtml(col.key)}" ${options.length <= 1 ? 'disabled' : ''}>Oszlop eltávolítása</button>
+              <button type="button" class="menu-item menu-item-danger" role="menuitem" data-col-delete="${escapeHtml(col.key)}" ${readOnly || options.length <= 1 ? 'disabled' : ''}>Oszlop eltávolítása</button>
             </div>
           </div>
         `;
 
       const addFooterHtml = col.isUncategorized
         ? ''
-        : `<button type="button" class="board-add-card-btn" data-col-add-card="${escapeHtml(col.key)}">+ Új kártya</button>`;
+        : `<button type="button" class="board-add-card-btn" data-col-add-card="${escapeHtml(col.key)}"${readOnly ? ' disabled' : ''}>+ Új kártya</button>`;
 
       return `
         <div class="board-column ${col.tone}" data-col-key="${escapeHtml(col.key)}">
@@ -260,7 +262,7 @@ export function renderBoardView({
     })
     .join('');
 
-  // Wire collapse/expand
+  // Wire collapse/expand (local UI state, allowed offline)
   columnsEl.querySelectorAll('[data-toggle-collapse]').forEach((btn) => {
     btn.addEventListener('click', () => {
       callbacks.onToggleCollapse(boardField.id, btn.dataset.toggleCollapse);
@@ -271,6 +273,7 @@ export function renderBoardView({
   columnsEl.querySelectorAll('[data-col-menu-toggle]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (readOnly) return;
       const key = btn.dataset.colMenuToggle;
       const wasOpen = openColumnMenuKey === key;
       closeBoardColumnMenus(columnsEl);
@@ -287,6 +290,7 @@ export function renderBoardView({
 
   columnsEl.querySelectorAll('[data-col-rename]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (readOnly) return;
       const colName = btn.dataset.colRename;
       closeBoardColumnMenus(columnsEl);
       callbacks.onRenameColumn(boardField, colName);
@@ -294,6 +298,7 @@ export function renderBoardView({
   });
   columnsEl.querySelectorAll('[data-col-move-left]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (readOnly) return;
       const colName = btn.dataset.colMoveLeft;
       closeBoardColumnMenus(columnsEl);
       callbacks.onReorderColumn(boardField, colName, -1);
@@ -301,6 +306,7 @@ export function renderBoardView({
   });
   columnsEl.querySelectorAll('[data-col-move-right]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (readOnly) return;
       const colName = btn.dataset.colMoveRight;
       closeBoardColumnMenus(columnsEl);
       callbacks.onReorderColumn(boardField, colName, 1);
@@ -308,6 +314,7 @@ export function renderBoardView({
   });
   columnsEl.querySelectorAll('[data-col-delete]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (readOnly) return;
       const colName = btn.dataset.colDelete;
       closeBoardColumnMenus(columnsEl);
       const count = records.filter((r) => String(r.values?.[boardField.id] ?? '').trim() === colName).length;
@@ -318,14 +325,16 @@ export function renderBoardView({
   // Wire add card directly to column
   columnsEl.querySelectorAll('[data-col-add-card]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (readOnly) return;
       callbacks.onAddCardToColumn(boardField, btn.dataset.colAddCard);
     });
   });
 
-  // Wire card quick buttons & click to edit
+  // Wire card quick buttons & double-click to edit
   columnsEl.querySelectorAll('[data-card-move]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (readOnly) return;
       const rec = recordById.get(btn.dataset.cardMove);
       if (rec) callbacks.onMoveCard(rec, boardField, btn.dataset.targetCol);
     });
@@ -333,6 +342,7 @@ export function renderBoardView({
   columnsEl.querySelectorAll('[data-card-edit]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (readOnly) return;
       const rec = recordById.get(btn.dataset.cardEdit);
       if (rec) callbacks.onEditCard(rec);
     });
@@ -340,6 +350,7 @@ export function renderBoardView({
   columnsEl.querySelectorAll('[data-card-delete]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (readOnly) return;
       const rec = recordById.get(btn.dataset.cardDelete);
       if (rec) callbacks.onDeleteCard(rec);
     });
@@ -348,6 +359,10 @@ export function renderBoardView({
   // Wire drag & drop with flicker-free per-zone depth counter
   columnsEl.querySelectorAll('.board-card').forEach((card) => {
     card.addEventListener('dragstart', (e) => {
+      if (readOnly) {
+        e.preventDefault();
+        return;
+      }
       dragState = { recordId: card.dataset.cardId, sourceCol: card.dataset.cardCol };
       card.classList.add('dragging');
       if (e.dataTransfer) {
@@ -361,7 +376,7 @@ export function renderBoardView({
       columnsEl.querySelectorAll('.drop-target').forEach((el) => el.classList.remove('drop-target'));
     });
     card.addEventListener('dblclick', (e) => {
-      if (e.target.closest('button')) return;
+      if (readOnly || e.target.closest('button')) return;
       const rec = recordById.get(card.dataset.cardId);
       if (rec) callbacks.onEditCard(rec);
     });
@@ -372,11 +387,13 @@ export function renderBoardView({
     const targetCol = zone.dataset.dropCol;
 
     zone.addEventListener('dragenter', (e) => {
+      if (readOnly) return;
       e.preventDefault();
       depth++;
       zone.classList.add('drop-target');
     });
     zone.addEventListener('dragover', (e) => {
+      if (readOnly) return;
       e.preventDefault();
       if (e.dataTransfer) {
         e.dataTransfer.dropEffect = 'move';
@@ -389,6 +406,7 @@ export function renderBoardView({
       }
     });
     zone.addEventListener('drop', (e) => {
+      if (readOnly) return;
       e.preventDefault();
       depth = 0;
       zone.classList.remove('drop-target');

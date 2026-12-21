@@ -1,3 +1,5 @@
+import { state } from './state.js';
+
 let unauthorizedHandler = null;
 
 export function setUnauthorizedHandler(fn) {
@@ -5,6 +7,19 @@ export function setUnauthorizedHandler(fn) {
 }
 
 async function request(path, options = {}, { notifyUnauthorized = true } = {}) {
+  const method = String(options.method || 'GET').toUpperCase();
+  const isReadMethod = method === 'GET' || method === 'HEAD';
+  if (!isReadMethod && (state.isReadOnly || state.syncStatus === 'offline' || state.syncStatus === 'resyncing')) {
+    const msg =
+      state.syncStatus === 'resyncing'
+        ? 'Újraszinkronizálás folyamatban — kérjük, várjon egy pillanatot a módosítás előtt.'
+        : 'Offline mód (csak olvasható) — a módosítás az újracsatlakozásig le van tiltva.';
+    const err = new Error(msg);
+    err.code = state.syncStatus === 'resyncing' ? 'RESYNCING' : 'OFFLINE_READ_ONLY';
+    err.isOfflineBlock = true;
+    throw err;
+  }
+
   const headers = new Headers(options.headers || {});
   if (options.body !== undefined && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json; charset=utf-8');
@@ -18,7 +33,10 @@ async function request(path, options = {}, { notifyUnauthorized = true } = {}) {
       credentials: 'same-origin',
     });
   } catch {
-    throw new Error('Nem sikerült elérni a szervert. Ellenőrizze a hálózati kapcsolatot.');
+    const err = new Error('Nem sikerült elérni a szervert. Ellenőrizze a hálózati kapcsolatot.');
+    err.code = 'NETWORK_ERROR';
+    err.isNetworkError = true;
+    throw err;
   }
 
   let data = null;
@@ -120,7 +138,10 @@ async function downloadAuthenticatedBlob(path, fallbackName) {
   try {
     response = await fetch(path, { method: 'GET', credentials: 'same-origin' });
   } catch {
-    throw new Error('Nem sikerült elérni a szervert. Ellenőrizze a hálózati kapcsolatot.');
+    const err = new Error('Nem sikerült elérni a szervert. Ellenőrizze a hálózati kapcsolatot.');
+    err.code = 'NETWORK_ERROR';
+    err.isNetworkError = true;
+    throw err;
   }
   if (response.status === 401 && unauthorizedHandler) {
     unauthorizedHandler('A munkamenet lejárt. Kérjük, jelentkezzen be újra.');
@@ -195,7 +216,7 @@ export function connectEvents({ onStatus, onDataChanged, onFieldsChanged, onSett
 
   es.onerror = () => {
     if (!closedByApp) {
-      onStatus?.('offline');
+      onStatus?.('offline', { closed: es.readyState === EventSource.CLOSED });
     }
   };
 

@@ -529,6 +529,72 @@ textarea {
   background: var(--danger);
 }
 
+.sync-status.resyncing .sync-dot {
+  background: var(--warning);
+}
+
+.offline-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--warning-soft);
+  color: var(--warning-text);
+  border: 1px solid hsla(36, 78%, 44%, 0.3);
+  box-shadow: var(--shadow-sm);
+}
+
+.offline-banner.resyncing {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: hsla(196, 74%, 38%, 0.28);
+}
+
+[data-theme="dark"] .offline-banner.resyncing {
+  border-color: hsla(192, 68%, 50%, 0.32);
+}
+
+.offline-banner-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.offline-banner-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--danger);
+  flex-shrink: 0;
+  margin-top: 5px;
+}
+
+.offline-banner.resyncing .offline-banner-dot {
+  background: var(--accent);
+}
+
+.offline-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+
+.offline-banner-text strong {
+  font-weight: 700;
+}
+
+.offline-retry-btn {
+  flex-shrink: 0;
+}
+
 .view-switcher {
   display: inline-flex;
   align-items: center;
@@ -1679,6 +1745,21 @@ textarea {
   color: var(--danger-text);
 }
 
+.board-card.board-card-readonly {
+  cursor: default;
+}
+
+.card-act-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.card-act-btn:disabled:hover,
+.card-act-btn.card-act-danger:disabled:hover {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
 .board-add-card-btn {
   margin: 0 10px 10px;
   padding: 8px 10px;
@@ -1692,10 +1773,15 @@ textarea {
   transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
-.board-add-card-btn:hover {
+.board-add-card-btn:hover:not(:disabled) {
   background: var(--bg-surface);
   color: var(--accent-text);
   border-color: var(--accent);
+}
+
+.board-add-card-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .board-column.collapsed {

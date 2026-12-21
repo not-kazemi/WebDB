@@ -15,12 +15,16 @@ import {
 import { sortRecords } from './sort.js';
 import {
   applyTheme,
+  clearSnapshot,
   isColumnCollapsed,
+  loadSnapshot,
   resetSortIfFieldMissing,
+  saveSnapshot,
   setAppName,
   setBoardFieldId,
   setPartyState,
   setSortConfig,
+  setSyncState,
   setView,
   state,
   toggleCollapsedColumn,
@@ -128,6 +132,15 @@ const els = {
   trashTableWrap: document.getElementById('trash-table-wrap'),
   trashTbody: document.getElementById('trash-tbody'),
 
+  recordsOfflineBanner: document.getElementById('records-offline-banner'),
+  recordsOfflineTitle: document.getElementById('records-offline-title'),
+  recordsOfflineDesc: document.getElementById('records-offline-desc'),
+  recordsRetrySyncBtn: document.getElementById('records-retry-sync-btn'),
+  trashOfflineBanner: document.getElementById('trash-offline-banner'),
+  trashOfflineTitle: document.getElementById('trash-offline-title'),
+  trashOfflineDesc: document.getElementById('trash-offline-desc'),
+  trashRetrySyncBtn: document.getElementById('trash-retry-sync-btn'),
+
   modalRoot: document.getElementById('modal-root'),
   toastContainer: document.getElementById('toast-container'),
 };
@@ -135,6 +148,8 @@ const els = {
 let disconnectEvents = null;
 let fieldsManagerHandle = null;
 let currentBoardField = null;
+let resyncSeq = 0;
+let reconnectTimer = null;
 
 function normalizeForSearch(value) {
   return String(value ?? '')
@@ -313,19 +328,153 @@ function showScreen(screenName) {
   }
 }
 
-function forceLogoutToLogin(message = '') {
+function clearReconnectTimer() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function applySnapshotToState(snapshot) {
+  if (!snapshot) return false;
+  if (typeof snapshot.appName === 'string' && snapshot.appName) {
+    setAppName(snapshot.appName);
+  }
+  if (Array.isArray(snapshot.parties)) {
+    setPartyState(state.currentParty, snapshot.parties);
+  }
+  state.fields = Array.isArray(snapshot.fields) ? snapshot.fields : [];
+  state.records = Array.isArray(snapshot.records) ? snapshot.records : [];
+  state.trashItems = Array.isArray(snapshot.trashItems) ? snapshot.trashItems : [];
+  state.trashCount = Number(snapshot.trashCount ?? state.trashItems.length);
+  state.trashLoaded = true;
+  state.snapshotSavedAt = snapshot.savedAt || null;
+  resetSortIfFieldMissing();
+  updateAppNameUI();
+  updatePartyUI();
+  return true;
+}
+
+function applyReadOnlyControls() {
+  const ro = state.isReadOnly;
+
+  els.addRecordBtn.disabled = ro || state.fields.length === 0;
+  els.addRecordBtn.title = ro
+    ? 'Offline / újraszinkronizálás alatt a módosítás le van tiltva'
+    : state.fields.length === 0
+      ? 'Előbb hozzon létre legalább egy mezőt'
+      : 'Új sor (N)';
+
+  els.emptyAddRecordBtn.disabled = ro;
+  els.manageFieldsBtn.disabled = ro;
+  els.emptyCreateFieldBtn.disabled = ro;
+  els.boardQuickSetupBtn.disabled = ro;
+  els.boardOpenFieldsBtn.disabled = ro;
+  els.boardAddColumnBtn.disabled = ro;
+
+  els.settingsMenuBtn.disabled = ro;
+  els.menuRenameApp.disabled = ro;
+  els.menuManageAuth.disabled = ro;
+  els.menuExportCsv.disabled = ro;
+  els.menuBackupJson.disabled = ro;
+  els.menuNetworkInfo.disabled = ro;
+  els.menuLogout.disabled = ro;
+
+  els.recordsTbody.querySelectorAll('[data-row-edit], [data-row-delete]').forEach((btn) => {
+    btn.disabled = ro;
+  });
+  els.trashTbody.querySelectorAll('[data-restore-id]').forEach((btn) => {
+    btn.disabled = ro;
+  });
+  els.modalRoot
+    .querySelectorAll(
+      'button[type="submit"], #record-save-btn, #record-duplicate-btn, #delete-confirm-btn, #col-delete-confirm-btn',
+    )
+    .forEach((btn) => {
+      btn.disabled = ro;
+    });
+}
+
+function updateSyncStatusUI() {
+  const status = state.syncStatus;
+  els.syncStatus.classList.remove('connected', 'offline', 'resyncing');
+  if (status === 'connected') {
+    els.syncStatus.classList.add('connected');
+    els.syncLabel.textContent = 'Élő szinkron';
+  } else if (status === 'offline') {
+    els.syncStatus.classList.add('offline');
+    els.syncLabel.textContent = 'Offline (csak olvasható)';
+  } else if (status === 'resyncing') {
+    els.syncStatus.classList.add('resyncing');
+    els.syncLabel.textContent = 'Újraszinkronizálás…';
+  } else {
+    els.syncLabel.textContent = 'Csatlakozás…';
+  }
+
+  const showBanner = status === 'offline' || status === 'resyncing';
+  const isResyncing = status === 'resyncing';
+  const savedStamp = state.snapshotSavedAt ? ` (mentett állapot: ${formatDateTimeHu(state.snapshotSavedAt)})` : '';
+
+  const banners = [
+    {
+      wrap: els.recordsOfflineBanner,
+      title: els.recordsOfflineTitle,
+      desc: els.recordsOfflineDesc,
+      retry: els.recordsRetrySyncBtn,
+      offlineDesc: `Nincs kapcsolat a szerverrel${savedStamp}. Az adatok megtekinthetők, de a módosítás az újracsatlakozás után lehetséges.`,
+      resyncDesc: 'Kapcsolat helyreállt — a friss adatok és időbélyegek betöltése folyamatban, a módosítás utána engedélyeződik.',
+    },
+    {
+      wrap: els.trashOfflineBanner,
+      title: els.trashOfflineTitle,
+      desc: els.trashOfflineDesc,
+      retry: els.trashRetrySyncBtn,
+      offlineDesc: `Nincs kapcsolat a szerverrel${savedStamp}. A lomtár megtekinthető, de a visszaállítás az újracsatlakozás után lehetséges.`,
+      resyncDesc: 'Kapcsolat helyreállt — a lomtár frissítése folyamatban, a visszaállítás utána engedélyeződik.',
+    },
+  ];
+
+  for (const b of banners) {
+    if (!b.wrap) continue;
+    b.wrap.classList.toggle('hidden', !showBanner);
+    b.wrap.classList.toggle('resyncing', isResyncing);
+    if (isResyncing) {
+      b.title.textContent = 'Újraszinkronizálás folyamatban…';
+      b.desc.textContent = b.resyncDesc;
+      b.retry.disabled = true;
+      b.retry.textContent = 'Szinkronizálás…';
+    } else if (status === 'offline') {
+      b.title.textContent = 'Offline — csak olvasható mód';
+      b.desc.textContent = b.offlineDesc;
+      b.retry.disabled = false;
+      b.retry.textContent = 'Újrapróbálás';
+    }
+  }
+
+  applyReadOnlyControls();
+}
+
+function forceLogoutToLogin(message = '', { clearCache = false } = {}) {
+  resyncSeq++;
+  clearReconnectTimer();
   if (disconnectEvents) {
     disconnectEvents();
     disconnectEvents = null;
   }
   closeModal();
+  if (clearCache) {
+    clearSnapshot();
+  }
   state.authStatus.authenticated = false;
   state.fields = [];
   state.records = [];
   state.trashItems = [];
   state.trashCount = 0;
+  state.trashLoaded = false;
   state.searchQuery = '';
   els.searchInput.value = '';
+  setSyncState('connecting');
+  updateSyncStatusUI();
   setPartyState(null, []);
   updatePartyUI();
   state.authBannerMessage = message;
@@ -336,16 +485,127 @@ function forceLogoutToLogin(message = '') {
   }
 }
 
-function setSyncStatus(status) {
-  els.syncStatus.classList.remove('connected', 'offline');
+let probeInFlight = false;
+
+function scheduleReconnectProbe() {
+  if (reconnectTimer) return;
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    if (!state.authStatus.authenticated || state.syncStatus !== 'offline') return;
+    await probeReconnect();
+  }, 2500);
+}
+
+async function probeReconnect() {
+  if (probeInFlight || !state.authStatus.authenticated || state.syncStatus !== 'offline') return;
+  probeInFlight = true;
+  try {
+    const status = await api.authStatus();
+    if (!status.initialized || !status.authenticated) {
+      state.authStatus = status;
+      forceLogoutToLogin('A munkamenet lejárt. Kérjük, jelentkezzen be újra.');
+      return;
+    }
+    if (disconnectEvents) {
+      disconnectEvents();
+      disconnectEvents = null;
+    }
+    await resyncAfterReconnect({ ensureRealtime: true });
+  } catch (err) {
+    if (err?.status === 401) return;
+    if (state.authStatus.authenticated && state.syncStatus === 'offline') {
+      scheduleReconnectProbe();
+    }
+  } finally {
+    probeInFlight = false;
+  }
+}
+
+async function resyncAfterReconnect({ ensureRealtime = false } = {}) {
+  clearReconnectTimer();
+  const seq = ++resyncSeq;
+  setSyncState('resyncing');
+  updateSyncStatusUI();
+  renderWorkspace();
+
+  try {
+    const status = await api.authStatus();
+    if (seq !== resyncSeq) return;
+    state.authStatus = status;
+    if (!status.initialized || !status.authenticated) {
+      forceLogoutToLogin('A munkamenet lejárt. Kérjük, jelentkezzen be újra.');
+      return;
+    }
+    await loadAllData();
+    if (seq !== resyncSeq) return;
+    setSyncState('connected');
+    updateSyncStatusUI();
+    renderWorkspace();
+    if (ensureRealtime || !disconnectEvents) {
+      connectRealtime();
+    }
+    showToast('A kapcsolat helyreállt, az adatok frissültek.', 'success');
+  } catch (err) {
+    if (seq !== resyncSeq || err.status === 401) return;
+    setSyncState('offline');
+    updateSyncStatusUI();
+    renderWorkspace();
+    scheduleReconnectProbe();
+  }
+}
+
+function setSyncStatus(status, meta = {}) {
+  const prevStatus = state.syncStatus;
+
   if (status === 'connected') {
-    els.syncStatus.classList.add('connected');
-    els.syncLabel.textContent = 'Élő szinkron';
-  } else if (status === 'offline') {
-    els.syncStatus.classList.add('offline');
-    els.syncLabel.textContent = 'Újracsatlakozás…';
-  } else {
-    els.syncLabel.textContent = 'Csatlakozás…';
+    if (prevStatus === 'resyncing') {
+      return;
+    }
+    if (prevStatus === 'offline') {
+      clearReconnectTimer();
+      resyncAfterReconnect({ ensureRealtime: false });
+      return;
+    }
+    if (prevStatus === 'connected') {
+      return;
+    }
+    clearReconnectTimer();
+    setSyncState('connected');
+    updateSyncStatusUI();
+    renderWorkspace();
+    return;
+  }
+
+  if (status === 'resyncing') {
+    setSyncState('resyncing');
+    updateSyncStatusUI();
+    renderWorkspace();
+    return;
+  }
+
+  if (status === 'offline') {
+    resyncSeq++;
+    const changed = prevStatus !== 'offline';
+    setSyncState('offline');
+    updateSyncStatusUI();
+    if (changed) {
+      closePopovers();
+      renderWorkspace();
+    }
+    if (meta?.closed) {
+      probeReconnect();
+    } else if (!reconnectTimer) {
+      scheduleReconnectProbe();
+    }
+    return;
+  }
+
+  if (status === 'connecting') {
+    if (prevStatus === 'offline' || prevStatus === 'resyncing' || prevStatus === 'connected') {
+      return;
+    }
+    setSyncState('connecting');
+    updateSyncStatusUI();
   }
 }
 
@@ -447,8 +707,12 @@ function renderRecordsSection() {
   els.searchWrap.classList.toggle('hidden', fieldCount === 0);
   els.searchClearBtn.classList.toggle('hidden', !state.searchQuery);
 
-  els.addRecordBtn.disabled = fieldCount === 0;
-  els.addRecordBtn.title = fieldCount === 0 ? 'Előbb hozzon létre legalább egy mezőt' : 'Új sor (N)';
+  els.addRecordBtn.disabled = state.isReadOnly || fieldCount === 0;
+  els.addRecordBtn.title = state.isReadOnly
+    ? 'Offline / újraszinkronizálás alatt a módosítás le van tiltva'
+    : fieldCount === 0
+      ? 'Előbb hozzon létre legalább egy mezőt'
+      : 'Új sor (N)';
 
   if (state.view === 'board') {
     els.recordsCard.classList.add('hidden');
@@ -465,6 +729,7 @@ function renderRecordsSection() {
       sortConfig: state.sortConfig,
       boardFieldId: state.boardFieldId,
       isCollapsed: isColumnCollapsed,
+      readOnly: state.isReadOnly,
       callbacks: {
         onToggleCollapse: (fieldId, colKey) => {
           toggleCollapsedColumn(fieldId, colKey);
@@ -611,13 +876,14 @@ function renderRecordsSection() {
   els.recordsTbody.innerHTML = sorted
     .map((rec) => {
       const tds = state.fields.map((f) => renderCell(f, rec.values?.[f.id])).join('');
+      const disabledAttr = state.isReadOnly ? ' disabled' : '';
       return `
         <tr data-record-id="${escapeHtml(rec.id)}">
           ${tds}
           <td class="actions-col">
             <div class="row-actions">
-              <button type="button" class="btn btn-ghost btn-sm" data-row-edit="${escapeHtml(rec.id)}">Szerkesztés</button>
-              <button type="button" class="btn btn-danger-ghost btn-sm" data-row-delete="${escapeHtml(rec.id)}">Eltávolítás</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-row-edit="${escapeHtml(rec.id)}"${disabledAttr}>Szerkesztés</button>
+              <button type="button" class="btn btn-danger-ghost btn-sm" data-row-delete="${escapeHtml(rec.id)}"${disabledAttr}>Eltávolítás</button>
             </div>
           </td>
         </tr>
@@ -627,19 +893,21 @@ function renderRecordsSection() {
 
   els.recordsTbody.querySelectorAll('[data-row-edit]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (state.isReadOnly) return;
       const rec = recordById.get(btn.dataset.rowEdit);
       if (rec) openEditRecord(rec);
     });
   });
   els.recordsTbody.querySelectorAll('[data-row-delete]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (state.isReadOnly) return;
       const rec = recordById.get(btn.dataset.rowDelete);
       if (rec) openDeleteRecord(rec);
     });
   });
   els.recordsTbody.querySelectorAll('tr[data-record-id]').forEach((tr) => {
     tr.addEventListener('dblclick', (e) => {
-      if (e.target.closest('button')) return;
+      if (state.isReadOnly || e.target.closest('button')) return;
       const rec = recordById.get(tr.dataset.recordId);
       if (rec) openEditRecord(rec);
     });
@@ -656,6 +924,7 @@ function renderTrashView() {
   }
 
   els.trashTableWrap.classList.remove('hidden');
+  const disabledAttr = state.isReadOnly ? ' disabled' : '';
   els.trashTbody.innerHTML = state.trashItems
     .map((item) => {
       const snapshot = item.fieldSnapshot || {};
@@ -687,7 +956,7 @@ function renderTrashView() {
           </td>
           <td><div class="trash-details">${kvHtml || '<span class="cell-empty">Üres sor</span>'}</div></td>
           <td class="actions-col">
-            <button type="button" class="btn btn-secondary btn-sm" data-restore-id="${escapeHtml(item.id)}">Visszaállítás</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-restore-id="${escapeHtml(item.id)}"${disabledAttr}>Visszaállítás</button>
           </td>
         </tr>
       `;
@@ -696,6 +965,7 @@ function renderTrashView() {
 
   els.trashTbody.querySelectorAll('[data-restore-id]').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      if (state.isReadOnly) return;
       const id = btn.dataset.restoreId;
       btn.disabled = true;
       try {
@@ -703,8 +973,11 @@ function renderTrashView() {
         await loadAllData();
         showToast('A sor visszaállítva az adatbázisba.', 'success');
       } catch (err) {
+        if (err.isNetworkError) {
+          setSyncStatus('offline');
+        }
         showToast(err.message || 'Nem sikerült visszaállítani a sort.', 'error');
-        btn.disabled = false;
+        btn.disabled = state.isReadOnly;
       }
     });
   });
@@ -735,6 +1008,7 @@ function renderWorkspace() {
     renderRecordsSection();
   }
 
+  applyReadOnlyControls();
   fieldsManagerHandle?.refresh();
 }
 
@@ -748,6 +1022,11 @@ async function loadActiveData() {
   state.fields = data.fields || [];
   state.records = data.records || [];
   state.trashCount = Number(data.trashCount || 0);
+  if (state.trashCount === 0) {
+    state.trashItems = [];
+    state.trashLoaded = true;
+  }
+  saveSnapshot();
   resetSortIfFieldMissing();
   renderWorkspace();
 }
@@ -756,17 +1035,31 @@ async function loadTrashData() {
   const data = await api.getTrash();
   state.trashItems = data.items || [];
   state.trashCount = Number(data.count ?? state.trashItems.length);
+  state.trashLoaded = true;
+  saveSnapshot();
   renderWorkspace();
 }
 
 async function loadAllData() {
-  await loadActiveData();
-  if (state.view === 'trash') {
-    await loadTrashData();
+  const [data, trash] = await Promise.all([api.getData(), api.getTrash()]);
+  if (typeof data.appName === 'string') {
+    setAppName(data.appName);
   }
+  setPartyState(data.currentParty, data.parties);
+  state.fields = data.fields || [];
+  state.records = data.records || [];
+  state.trashItems = trash.items || [];
+  state.trashCount = Number(trash.count ?? data.trashCount ?? state.trashItems.length);
+  state.trashLoaded = true;
+  saveSnapshot();
+  resetSortIfFieldMissing();
+  updateAppNameUI();
+  updatePartyUI();
+  renderWorkspace();
 }
 
 function openAddRecord(initialValues = null) {
+  if (state.isReadOnly) return;
   if (state.fields.length === 0) {
     openFieldsManager();
     return;
@@ -783,6 +1076,7 @@ function openAddRecord(initialValues = null) {
 }
 
 function openEditRecord(record) {
+  if (state.isReadOnly) return;
   openRecordModal({
     fields: state.fields,
     record,
@@ -804,6 +1098,7 @@ function openEditRecord(record) {
 }
 
 function openDeleteRecord(record) {
+  if (state.isReadOnly) return;
   openDeleteConfirmModal({
     record,
     fields: state.fields,
@@ -819,6 +1114,9 @@ function openDeleteRecord(record) {
             await loadAllData();
             showToast('A sor visszaállítva.', 'success');
           } catch (err) {
+            if (err.isNetworkError) {
+              setSyncStatus('offline');
+            }
             if (err.status !== 401) {
               showToast(err.message || 'Nem sikerült visszaállítani a sort.', 'error');
             }
@@ -830,6 +1128,7 @@ function openDeleteRecord(record) {
 }
 
 function openFieldsManager() {
+  if (state.isReadOnly) return;
   fieldsManagerHandle = openFieldsManagerModal({
     getFields: () => state.fields,
     onCreateField: async (payload) => {
@@ -854,26 +1153,10 @@ function openFieldsManager() {
   });
 }
 
-async function enterWorkspace() {
-  state.authStatus.initialized = true;
-  state.authStatus.authenticated = true;
-  state.authBannerMessage = '';
-  if (state.view === 'trash') {
-    setView('records');
-  }
-  showScreen('workspace');
-
-  try {
-    await loadActiveData();
-  } catch (err) {
-    if (err.status !== 401) {
-      showToast(err.message || 'Nem sikerült betölteni az adatokat.', 'error');
-    }
-    return;
-  }
-
+function connectRealtime() {
   if (disconnectEvents) {
     disconnectEvents();
+    disconnectEvents = null;
   }
   disconnectEvents = connectEvents({
     onStatus: setSyncStatus,
@@ -881,16 +1164,20 @@ async function enterWorkspace() {
       if (!state.authStatus.authenticated) return;
       try {
         await loadAllData();
-      } catch {
-        // 401 handled globally
+      } catch (err) {
+        if (err?.isNetworkError) {
+          setSyncStatus('offline');
+        }
       }
     },
     onFieldsChanged: async () => {
       if (!state.authStatus.authenticated) return;
       try {
         await loadActiveData();
-      } catch {
-        // 401 handled globally
+      } catch (err) {
+        if (err?.isNetworkError) {
+          setSyncStatus('offline');
+        }
       }
     },
     onSettingsChanged: (payload) => {
@@ -903,11 +1190,43 @@ async function enterWorkspace() {
         setPartyState(undefined, payload.parties);
         updatePartyUI();
       }
+      saveSnapshot();
     },
     onAuthInvalidated: (msg) => {
-      forceLogoutToLogin(msg);
+      forceLogoutToLogin(msg, { clearCache: true });
     },
   });
+}
+
+async function enterWorkspace() {
+  state.authStatus.initialized = true;
+  state.authStatus.authenticated = true;
+  state.authBannerMessage = '';
+  if (state.view === 'trash') {
+    setView('records');
+  }
+  showScreen('workspace');
+
+  try {
+    await loadAllData();
+  } catch (err) {
+    if (err.isNetworkError) {
+      const snapshot = loadSnapshot();
+      if (snapshot) {
+        applySnapshotToState(snapshot);
+      }
+      setSyncStatus('offline');
+      renderWorkspace();
+      connectRealtime();
+      return;
+    }
+    if (err.status !== 401) {
+      showToast(err.message || 'Nem sikerült betölteni az adatokat.', 'error');
+    }
+    return;
+  }
+
+  connectRealtime();
 }
 
 function bindPasswordToggles() {
@@ -1095,10 +1414,13 @@ function bindEvents() {
     setView('trash');
     closePopovers();
     renderWorkspace();
+    if (state.isReadOnly) return;
     try {
       await loadTrashData();
     } catch (err) {
-      if (err.status !== 401) {
+      if (err.isNetworkError) {
+        setSyncStatus('offline');
+      } else if (err.status !== 401) {
         showToast(err.message || 'Nem sikerült betölteni a lomtárat.', 'error');
       }
     }
@@ -1108,6 +1430,30 @@ function bindEvents() {
     renderWorkspace();
   });
 
+  // Offline banner retry buttons
+  const handleManualRetry = async () => {
+    if (!state.authStatus.authenticated || state.syncStatus !== 'offline') return;
+    clearReconnectTimer();
+    if (disconnectEvents) {
+      disconnectEvents();
+      disconnectEvents = null;
+    }
+    await resyncAfterReconnect({ ensureRealtime: true });
+  };
+  els.recordsRetrySyncBtn.addEventListener('click', handleManualRetry);
+  els.trashRetrySyncBtn.addEventListener('click', handleManualRetry);
+
+  window.addEventListener('offline', () => {
+    if (state.authStatus.authenticated && !els.workspace.classList.contains('hidden')) {
+      setSyncStatus('offline');
+    }
+  });
+  window.addEventListener('online', () => {
+    if (state.authStatus.authenticated && !els.workspace.classList.contains('hidden') && state.syncStatus === 'offline') {
+      handleManualRetry();
+    }
+  });
+
   // Board controls
   els.boardFieldSelect.addEventListener('change', () => {
     setBoardFieldId(els.boardFieldSelect.value);
@@ -1115,6 +1461,7 @@ function bindEvents() {
   });
   els.boardOpenFieldsBtn.addEventListener('click', openFieldsManager);
   els.boardQuickSetupBtn.addEventListener('click', async () => {
+    if (state.isReadOnly) return;
     els.boardQuickSetupBtn.disabled = true;
     try {
       if (state.fields.length === 0) {
@@ -1131,15 +1478,17 @@ function bindEvents() {
       await loadActiveData();
       showToast('Alapértelmezett folyamat létrehozva.', 'success');
     } catch (err) {
-      if (err.status !== 401) {
+      if (err.isNetworkError) {
+        setSyncStatus('offline');
+      } else if (err.status !== 401) {
         showToast(err.message || 'Nem sikerült létrehozni a folyamatot.', 'error');
       }
     } finally {
-      els.boardQuickSetupBtn.disabled = false;
+      els.boardQuickSetupBtn.disabled = state.isReadOnly;
     }
   });
   els.boardAddColumnBtn.addEventListener('click', () => {
-    if (!currentBoardField) return;
+    if (state.isReadOnly || !currentBoardField) return;
     const field = currentBoardField;
     openColumnNameModal({
       mode: 'create',
@@ -1195,6 +1544,7 @@ function bindEvents() {
   // Settings dropdown
   els.settingsMenuBtn.addEventListener('click', (e) => {
     e.stopPropagation();
+    if (state.isReadOnly) return;
     const opening = els.settingsDropdown.classList.contains('hidden');
     closePopovers();
     if (opening) {
@@ -1203,6 +1553,7 @@ function bindEvents() {
     }
   });
   els.menuRenameApp.addEventListener('click', () => {
+    if (state.isReadOnly) return;
     closePopovers();
     openRenameAppModal({
       currentName: state.appName,
@@ -1210,11 +1561,13 @@ function bindEvents() {
         const res = await api.updateAppName(newName);
         setAppName(res?.appName || newName);
         updateAppNameUI();
+        saveSnapshot();
         showToast('Az adatbázis neve módosítva.', 'success');
       },
     });
   });
   els.menuManageAuth.addEventListener('click', () => {
+    if (state.isReadOnly) return;
     closePopovers();
     openPartiesAuthModal({
       currentParty: state.currentParty,
@@ -1222,39 +1575,47 @@ function bindEvents() {
       onSubmit: async (payload) => {
         const res = await api.updateParties(payload);
         if (res?.reauthentication) {
-          forceLogoutToLogin('A jelszavak módosultak. Kérjük, jelentkezzen be újra.');
+          forceLogoutToLogin('A jelszavak módosultak. Kérjük, jelentkezzen be újra.', { clearCache: true });
           showToast('A jelszavak módosultak. Minden eszközön újra be kell jelentkezni.', 'success');
         } else {
           setPartyState(undefined, res?.parties);
           updatePartyUI();
+          saveSnapshot();
           showToast('A felek nevei frissültek.', 'success');
         }
       },
     });
   });
   els.menuExportCsv.addEventListener('click', async () => {
+    if (state.isReadOnly) return;
     closePopovers();
     try {
       await api.downloadExportCsv();
       showToast('Az Excel/CSV fájl letöltése elindult.', 'success');
     } catch (err) {
-      if (err.status !== 401) {
+      if (err.isNetworkError) {
+        setSyncStatus('offline');
+      } else if (err.status !== 401) {
         showToast(err.message || 'Nem sikerült exportálni az adatokat.', 'error');
       }
     }
   });
   els.menuBackupJson.addEventListener('click', async () => {
+    if (state.isReadOnly) return;
     closePopovers();
     try {
       await api.downloadBackupJson();
       showToast('A teljes biztonsági mentés letöltése elindult.', 'success');
     } catch (err) {
-      if (err.status !== 401) {
+      if (err.isNetworkError) {
+        setSyncStatus('offline');
+      } else if (err.status !== 401) {
         showToast(err.message || 'Nem sikerült letölteni a mentést.', 'error');
       }
     }
   });
   els.menuNetworkInfo.addEventListener('click', async () => {
+    if (state.isReadOnly) return;
     closePopovers();
     try {
       const info = await api.getServerInfo();
@@ -1263,19 +1624,22 @@ function bindEvents() {
         onCopied: (msg) => showToast(msg, 'success'),
       });
     } catch (err) {
-      if (err.status !== 401) {
+      if (err.isNetworkError) {
+        setSyncStatus('offline');
+      } else if (err.status !== 401) {
         showToast(err.message || 'Nem sikerült lekérni a hálózati adatokat.', 'error');
       }
     }
   });
   els.menuLogout.addEventListener('click', async () => {
+    if (state.isReadOnly) return;
     closePopovers();
     try {
       await api.logout();
     } catch {
       // ignore
     }
-    forceLogoutToLogin('');
+    forceLogoutToLogin('', { clearCache: true });
   });
 
   // Close popovers on outside click / Escape + keyboard shortcuts (/ and n)
@@ -1302,7 +1666,7 @@ function bindEvents() {
       e.preventDefault();
       els.searchInput.focus();
       els.searchInput.select();
-    } else if ((e.key === 'n' || e.key === 'N') && state.view !== 'trash' && state.fields.length > 0) {
+    } else if ((e.key === 'n' || e.key === 'N') && !state.isReadOnly && state.view !== 'trash' && state.fields.length > 0) {
       e.preventDefault();
       openAddRecord();
     }
@@ -1330,6 +1694,16 @@ async function init() {
       await enterWorkspace();
     }
   } catch (err) {
+    const snapshot = err.isNetworkError ? loadSnapshot() : null;
+    if (snapshot) {
+      state.authStatus = { initialized: true, authenticated: true };
+      applySnapshotToState(snapshot);
+      showScreen('workspace');
+      setSyncStatus('offline');
+      renderWorkspace();
+      connectRealtime();
+      return;
+    }
     showScreen('login');
     els.loginError.textContent = err.message || 'Nem sikerült csatlakozni a szerverhez.';
     els.loginError.classList.remove('hidden');
