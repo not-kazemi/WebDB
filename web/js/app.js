@@ -72,11 +72,17 @@ import {
   setSortConfig,
   setSyncState,
   setTrashFilters,
+  setUiScale,
   setView,
   state,
+  stepUiScale,
   toggleCollapsedColumn,
   toggleSelectedId,
   toggleTheme,
+  UI_SCALE_DEFAULT,
+  UI_SCALE_MAX,
+  UI_SCALE_MIN,
+  UI_SCALE_STEP,
 } from './state.js';
 
 const SUN_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
@@ -129,8 +135,12 @@ const els = {
   trashCountBadge: document.getElementById('trash-count-badge'),
 
   userDeviceBtn: document.getElementById('user-device-btn'),
-  densityToggleBtn: document.getElementById('density-toggle-btn'),
-  densityToggleLabel: document.getElementById('density-toggle-label'),
+  layoutMenuBtn: document.getElementById('layout-menu-btn'),
+  layoutMenuLabel: document.getElementById('layout-menu-label'),
+  layoutDropdown: document.getElementById('layout-dropdown'),
+  zoomOutBtn: document.getElementById('zoom-out-btn'),
+  zoomResetBtn: document.getElementById('zoom-reset-btn'),
+  zoomInBtn: document.getElementById('zoom-in-btn'),
 
   themeToggleBtn: document.getElementById('theme-toggle-btn'),
   themeToggleIcon: document.getElementById('theme-toggle-icon'),
@@ -409,9 +419,30 @@ function updatePartyUI() {
 }
 
 function updateDensityUI() {
-  const isCompact = state.density === 'compact';
-  els.workspace.classList.toggle('density-compact', isCompact);
-  els.densityToggleLabel.textContent = isCompact ? 'Normál nézet' : 'Kompakt nézet';
+  const mode = state.density === 'compact' || state.density === 'wide' ? state.density : 'normal';
+  els.workspace.classList.toggle('density-compact', mode === 'compact');
+  els.workspace.classList.toggle('density-wide', mode === 'wide');
+  const labels = { normal: 'Normál', compact: 'Kompakt', wide: 'Széles' };
+  els.layoutMenuLabel.textContent = labels[mode];
+  els.layoutDropdown.querySelectorAll('[data-layout-mode]').forEach((btn) => {
+    const active = btn.dataset.layoutMode === mode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', String(active));
+  });
+}
+
+function applyUiScale() {
+  const pct = state.uiScale;
+  document.documentElement.style.zoom = pct === UI_SCALE_DEFAULT ? '' : String(pct / 100);
+  if (els.zoomResetBtn) {
+    els.zoomResetBtn.textContent = `${pct}%`;
+  }
+  if (els.zoomOutBtn) {
+    els.zoomOutBtn.disabled = pct <= UI_SCALE_MIN;
+  }
+  if (els.zoomInBtn) {
+    els.zoomInBtn.disabled = pct >= UI_SCALE_MAX;
+  }
 }
 
 function updateThemeUI() {
@@ -454,7 +485,7 @@ function renderBanners() {
     els.updateBanner.innerHTML = `
       <div class="notice-bar-body">
         <strong>Új verzió érhető el: ${escapeHtml(upd.latestVersion)}</strong>
-        <span>(jelenlegi: ${escapeHtml(state.version || upd.currentVersion || 'v1.2.0')})</span>
+        <span>(jelenlegi: ${escapeHtml(state.version || upd.currentVersion || 'v1.2.1')})</span>
       </div>
       <div class="notice-bar-actions">
         ${!state.isReadOnly ? '<button type="button" class="btn btn-primary btn-xs" id="banner-update-now-btn">Frissítés most</button>' : ''}
@@ -600,7 +631,7 @@ function renderBanners() {
 
 function renderFooter() {
   if (!els.appFooter) return;
-  const ver = state.version || 'v1.2.0';
+  const ver = state.version || 'v1.2.1';
   const upd = state.updateInfo;
   let updText = 'Naprakész';
   let updCls = 'pill-ok';
@@ -643,6 +674,8 @@ function renderFooter() {
 function closePopovers() {
   els.settingsDropdown.classList.add('hidden');
   els.settingsMenuBtn.setAttribute('aria-expanded', 'false');
+  els.layoutDropdown.classList.add('hidden');
+  els.layoutMenuBtn.setAttribute('aria-expanded', 'false');
   els.sortPopover.classList.add('hidden');
   els.sortByBtn.setAttribute('aria-expanded', 'false');
   els.searchDropdown.classList.add('hidden');
@@ -677,6 +710,7 @@ function showScreen(screenName) {
   } else if (screenName === 'workspace') {
     els.workspace.classList.remove('hidden');
     updateDensityUI();
+    applyUiScale();
   } else {
     els.loadingScreen.classList.remove('hidden');
   }
@@ -2406,9 +2440,34 @@ function bindEvents() {
   els.setupThemeToggle.addEventListener('click', onThemeToggle);
   els.loginThemeToggle.addEventListener('click', onThemeToggle);
 
-  els.densityToggleBtn.addEventListener('click', () => {
-    setDensity(state.density === 'compact' ? 'normal' : 'compact');
-    updateDensityUI();
+  els.layoutMenuBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const opening = els.layoutDropdown.classList.contains('hidden');
+    closePopovers();
+    if (opening) {
+      els.layoutDropdown.classList.remove('hidden');
+      els.layoutMenuBtn.setAttribute('aria-expanded', 'true');
+    }
+  });
+  els.layoutDropdown.querySelectorAll('[data-layout-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setDensity(btn.dataset.layoutMode);
+      updateDensityUI();
+      closePopovers();
+    });
+  });
+
+  els.zoomOutBtn.addEventListener('click', () => {
+    stepUiScale(-UI_SCALE_STEP);
+    applyUiScale();
+  });
+  els.zoomInBtn.addEventListener('click', () => {
+    stepUiScale(UI_SCALE_STEP);
+    applyUiScale();
+  });
+  els.zoomResetBtn.addEventListener('click', () => {
+    setUiScale(UI_SCALE_DEFAULT);
+    applyUiScale();
   });
 
   els.userDeviceBtn.addEventListener('click', () => {
@@ -3030,7 +3089,15 @@ function bindEvents() {
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
 
-    if (e.key === '/' && state.view !== 'trash' && state.fields.length > 0) {
+    if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
+      e.preventDefault();
+      stepUiScale(UI_SCALE_STEP);
+      applyUiScale();
+    } else if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
+      e.preventDefault();
+      stepUiScale(-UI_SCALE_STEP);
+      applyUiScale();
+    } else if (e.key === '/' && state.view !== 'trash' && state.fields.length > 0) {
       e.preventDefault();
       els.searchInput.focus();
       els.searchInput.select();
@@ -3043,6 +3110,7 @@ function bindEvents() {
 
 async function init() {
   applyTheme(state.theme);
+  applyUiScale();
   updateThemeUI();
   updateAppNameUI();
 

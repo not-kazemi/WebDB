@@ -7,6 +7,21 @@ const SNAPSHOT_KEY = 'webdb_snapshot';
 const UI_SESSION_KEY = 'webdb_ui_session';
 const DRAFT_KEY = 'webdb_record_draft';
 
+export const UI_SCALE_MIN = 70;
+export const UI_SCALE_MAX = 150;
+export const UI_SCALE_STEP = 10;
+export const UI_SCALE_DEFAULT = 100;
+
+function clampUiScale(pct) {
+  const n = Math.round(Number(pct));
+  if (!Number.isFinite(n)) return UI_SCALE_DEFAULT;
+  return Math.max(UI_SCALE_MIN, Math.min(UI_SCALE_MAX, n));
+}
+
+function normalizeDensity(mode) {
+  return mode === 'compact' || mode === 'wide' ? mode : 'normal';
+}
+
 function safeGetItem(key) {
   try {
     return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
@@ -65,7 +80,8 @@ function loadInitialUISession() {
     boardFieldId: safeGetItem(BOARD_FIELD_KEY) || '',
     searchQuery: '',
     creatorFilter: 'all', // 'all' | 'mine' | 'others'
-    density: 'normal', // 'normal' | 'compact'
+    density: 'normal', // 'normal' | 'compact' | 'wide'
+    uiScale: UI_SCALE_DEFAULT,
     boardSortMode: 'manual', // 'manual' | 'sortConfig'
     trashTab: 'deleted', // 'deleted' | 'changes'
     trashSearch: '',
@@ -85,7 +101,8 @@ function loadInitialUISession() {
       boardFieldId: typeof p.boardFieldId === 'string' ? p.boardFieldId : defaults.boardFieldId,
       searchQuery: typeof p.searchQuery === 'string' ? p.searchQuery : '',
       creatorFilter: p.creatorFilter === 'mine' || p.creatorFilter === 'others' ? p.creatorFilter : 'all',
-      density: p.density === 'compact' ? 'compact' : 'normal',
+      density: normalizeDensity(p.density),
+      uiScale: clampUiScale(p.uiScale),
       boardSortMode: p.boardSortMode === 'sortConfig' ? 'sortConfig' : 'manual',
       trashTab: p.trashTab === 'changes' ? 'changes' : 'deleted',
       trashSearch: typeof p.trashSearch === 'string' ? p.trashSearch : '',
@@ -137,6 +154,7 @@ export const state = {
   savedFilters: [],
   searchHistory: ui.searchHistory,
   density: ui.density,
+  uiScale: ui.uiScale,
   boardSortMode: ui.boardSortMode,
   columnLimits: ui.columnLimits,
   scrollPositions: ui.scrollPositions,
@@ -187,6 +205,7 @@ function persistUISession() {
       searchQuery: state.searchQuery,
       creatorFilter: state.creatorFilter,
       density: state.density,
+      uiScale: state.uiScale,
       boardSortMode: state.boardSortMode,
       trashTab: state.trashTab,
       trashSearch: state.trashSearch,
@@ -253,8 +272,18 @@ export function setCreatorFilter(val) {
 }
 
 export function setDensity(mode) {
-  state.density = mode === 'compact' ? 'compact' : 'normal';
+  state.density = normalizeDensity(mode);
   persistUISession();
+}
+
+export function setUiScale(pct) {
+  state.uiScale = clampUiScale(pct);
+  persistUISession();
+  return state.uiScale;
+}
+
+export function stepUiScale(delta) {
+  return setUiScale(state.uiScale + Number(delta || 0));
 }
 
 export function setBoardSortMode(mode) {
