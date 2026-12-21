@@ -86,6 +86,7 @@ type Session struct {
 
 // AuthConfig represents the persisted authentication settings and active sessions.
 type AuthConfig struct {
+	AppName      string             `json:"appName,omitempty"`
 	PasscodeHash string             `json:"passcodeHash"`
 	PasscodeSalt string             `json:"passcodeSalt"`
 	Iterations   int                `json:"iterations"`

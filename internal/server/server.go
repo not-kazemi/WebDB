@@ -47,6 +47,7 @@ func New(st *store.Store, broker *realtime.Broker, webFS fs.FS, port int, dataDi
 	mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
 
 	// Authenticated routes
+	mux.HandleFunc("PUT /api/settings/name", s.requireAuth(s.handleUpdateAppName))
 	mux.HandleFunc("POST /api/auth/change-passcode", s.requireAuth(s.handleChangePasscode))
 	mux.HandleFunc("GET /api/data", s.requireAuth(s.handleGetData))
 	mux.HandleFunc("GET /api/trash", s.requireAuth(s.handleGetTrash))
@@ -135,11 +136,13 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"initialized":   initialized,
 		"authenticated": authenticated,
+		"appName":       s.store.AppName(),
 	})
 }
 
 func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		AppName  string `json:"appName"`
 		Passcode string `json:"passcode"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
@@ -147,7 +150,7 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawToken, err := s.store.SetupPasscode(body.Passcode, auth.ClientIP(r))
+	rawToken, err := s.store.SetupPasscode(body.AppName, body.Passcode, auth.ClientIP(r))
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrAlreadyInitialized):
@@ -155,7 +158,7 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, store.ErrValidation):
 			writeError(w, http.StatusBadRequest, store.ValidationMessage(err))
 		default:
-			writeError(w, http.StatusInternalServerError, "Nem sikerült elmenteni a jelszót.")
+			writeError(w, http.StatusInternalServerError, "Nem sikerült elmenteni a beállításokat.")
 		}
 		return
 	}
@@ -164,6 +167,7 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"initialized":   true,
 		"authenticated": true,
+		"appName":       s.store.AppName(),
 	})
 }
 
@@ -190,7 +194,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrNotInitialized):
-			writeError(w, http.StatusPreconditionFailed, "Előbb állítson be egy jelszót az első indításkor.")
+			writeError(w, http.StatusPreconditionFailed, "Előbb állítsa be az adatbázis nevét és jelszavát az első indításkor.")
 		case errors.Is(err, store.ErrInvalidPasscode):
 			s.limiter.RecordFailure(ip)
 			writeError(w, http.StatusUnauthorized, "Hibás jelszó. Kérjük, próbálja újra.")
@@ -205,6 +209,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"initialized":   true,
 		"authenticated": true,
+		"appName":       s.store.AppName(),
 	})
 }
 
@@ -212,6 +217,34 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	_ = s.store.Logout(rawSessionToken(r))
 	auth.ClearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleUpdateAppName(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AppName string `json:"appName"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	updated, err := s.store.UpdateAppName(body.AppName)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrValidation):
+			writeError(w, http.StatusBadRequest, store.ValidationMessage(err))
+		default:
+			writeError(w, http.StatusInternalServerError, "Nem sikerült módosítani az adatbázis nevét.")
+		}
+		return
+	}
+
+	s.broker.Publish("settings_changed", map[string]any{
+		"appName": updated,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"appName": updated,
+	})
 }
 
 func (s *Server) handleChangePasscode(w http.ResponseWriter, r *http.Request) {
@@ -249,6 +282,7 @@ func (s *Server) handleChangePasscode(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetData(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
+		"appName":    s.store.AppName(),
 		"fields":     s.store.ListActiveFields(),
 		"records":    s.store.ListRecords(),
 		"trashCount": s.store.TrashCount(),

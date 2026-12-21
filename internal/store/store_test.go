@@ -23,16 +23,31 @@ func TestBlankInitializationAndAuthLifecycle(t *testing.T) {
 		t.Fatal("expected new store to start completely blank")
 	}
 
-	tok1, err := st.SetupPasscode("titkos123", "192.168.1.1")
+	if _, err := st.SetupPasscode("   ", "titkos123", "192.168.1.1"); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected empty app name validation error, got %v", err)
+	}
+
+	tok1, err := st.SetupPasscode("Kovács Műhely", "titkos123", "192.168.1.1")
 	if err != nil {
 		t.Fatalf("SetupPasscode failed: %v", err)
+	}
+	if st.AppName() != "Kovács Műhely" {
+		t.Fatalf("expected app name 'Kovács Műhely', got %q", st.AppName())
 	}
 	if _, ok := st.ValidateSession(tok1); !ok {
 		t.Fatal("expected initial session to be valid")
 	}
 
-	if _, err := st.SetupPasscode("masik456", "192.168.1.2"); !errors.Is(err, ErrAlreadyInitialized) {
+	if _, err := st.SetupPasscode("Másik", "masik456", "192.168.1.2"); !errors.Is(err, ErrAlreadyInitialized) {
 		t.Fatalf("expected ErrAlreadyInitialized, got %v", err)
+	}
+
+	if _, err := st.UpdateAppName(""); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected empty rename validation error, got %v", err)
+	}
+	updatedName, err := st.UpdateAppName("  Kovács Műhely 2026  ")
+	if err != nil || updatedName != "Kovács Műhely 2026" || st.AppName() != "Kovács Műhely 2026" {
+		t.Fatalf("UpdateAppName failed: updated=%q current=%q err=%v", updatedName, st.AppName(), err)
 	}
 
 	tok2, err := st.Login("titkos123", "100.64.0.10")
@@ -75,6 +90,9 @@ func TestBlankInitializationAndAuthLifecycle(t *testing.T) {
 	}
 	if !reloaded.IsInitialized() {
 		t.Fatal("reloaded store should be initialized")
+	}
+	if reloaded.AppName() != "Kovács Műhely 2026" {
+		t.Fatalf("expected reloaded app name 'Kovács Műhely 2026', got %q", reloaded.AppName())
 	}
 	if _, ok := reloaded.ValidateSession(tok3); !ok {
 		t.Fatal("tok3 should survive reload")

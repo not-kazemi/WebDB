@@ -7,9 +7,10 @@ import {
   openFieldsManagerModal,
   openNetworkInfoModal,
   openRecordModal,
+  openRenameAppModal,
 } from './modals.js';
 import { sortRecords } from './sort.js';
-import { applyTheme, resetSortIfFieldMissing, setSortConfig, state, toggleTheme } from './state.js';
+import { applyTheme, resetSortIfFieldMissing, setAppName, setSortConfig, state, toggleTheme } from './state.js';
 
 const SUN_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
 const MOON_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>`;
@@ -20,7 +21,13 @@ const els = {
   loginScreen: document.getElementById('login-screen'),
   workspace: document.getElementById('workspace'),
 
+  setupBrandName: document.getElementById('setup-brand-name'),
+  loginBrandName: document.getElementById('login-brand-name'),
+  headerBrandName: document.getElementById('header-brand-name'),
+  pageHeading: document.getElementById('page-heading'),
+
   setupForm: document.getElementById('setup-form'),
+  setupAppName: document.getElementById('setup-app-name'),
   setupPasscode: document.getElementById('setup-passcode'),
   setupPasscodeConfirm: document.getElementById('setup-passcode-confirm'),
   setupError: document.getElementById('setup-error'),
@@ -47,6 +54,7 @@ const els = {
 
   settingsMenuBtn: document.getElementById('settings-menu-btn'),
   settingsDropdown: document.getElementById('settings-dropdown'),
+  menuRenameApp: document.getElementById('menu-rename-app'),
   menuChangePasscode: document.getElementById('menu-change-passcode'),
   menuNetworkInfo: document.getElementById('menu-network-info'),
   menuLogout: document.getElementById('menu-logout'),
@@ -95,6 +103,15 @@ function showToast(message, type = 'default') {
   }, 3200);
 }
 
+function updateAppNameUI() {
+  const name = state.appName || 'Adatbázis';
+  document.title = name;
+  els.loginBrandName.textContent = name;
+  els.headerBrandName.textContent = name;
+  els.pageHeading.textContent = name;
+  els.setupBrandName.textContent = state.appName || 'Új adatbázis';
+}
+
 function updateThemeUI() {
   const isDark = state.theme === 'dark';
   const icon = isDark ? SUN_SVG : MOON_SVG;
@@ -123,7 +140,7 @@ function showScreen(screenName) {
 
   if (screenName === 'setup') {
     els.setupScreen.classList.remove('hidden');
-    requestAnimationFrame(() => els.setupPasscode.focus());
+    requestAnimationFrame(() => els.setupAppName.focus());
   } else if (screenName === 'login') {
     els.loginScreen.classList.remove('hidden');
     if (state.authBannerMessage) {
@@ -442,6 +459,10 @@ function renderWorkspace() {
 
 async function loadActiveData() {
   const data = await api.getData();
+  if (typeof data.appName === 'string') {
+    setAppName(data.appName);
+    updateAppNameUI();
+  }
   state.fields = data.fields || [];
   state.records = data.records || [];
   state.trashCount = Number(data.trashCount || 0);
@@ -564,6 +585,13 @@ async function enterWorkspace() {
         // 401 handled globally
       }
     },
+    onSettingsChanged: (payload) => {
+      if (!state.authStatus.authenticated) return;
+      if (typeof payload?.appName === 'string') {
+        setAppName(payload.appName);
+        updateAppNameUI();
+      }
+    },
     onAuthInvalidated: (msg) => {
       forceLogoutToLogin(msg);
     },
@@ -594,13 +622,31 @@ function bindEvents() {
   els.setupThemeToggle.addEventListener('click', onThemeToggle);
   els.loginThemeToggle.addEventListener('click', onThemeToggle);
 
+  els.setupAppName.addEventListener('input', () => {
+    const draft = els.setupAppName.value.trim();
+    els.setupBrandName.textContent = draft || 'Új adatbázis';
+  });
+
   // Setup form
   els.setupForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     els.setupError.classList.add('hidden');
+    const appName = els.setupAppName.value.trim();
     const passcode = els.setupPasscode.value;
     const confirm = els.setupPasscodeConfirm.value;
 
+    if (!appName) {
+      els.setupError.textContent = 'Adjon meg egy nevet az adatbázisnak.';
+      els.setupError.classList.remove('hidden');
+      els.setupAppName.focus();
+      return;
+    }
+    if (Array.from(appName).length > 80) {
+      els.setupError.textContent = 'A név legfeljebb 80 karakter lehet.';
+      els.setupError.classList.remove('hidden');
+      els.setupAppName.focus();
+      return;
+    }
     if (Array.from(passcode).length < 4) {
       els.setupError.textContent = 'A jelszónak legalább 4 karakter hosszúnak kell lennie.';
       els.setupError.classList.remove('hidden');
@@ -616,12 +662,15 @@ function bindEvents() {
 
     els.setupSubmitBtn.disabled = true;
     try {
-      await api.setupPasscode(passcode);
+      const res = await api.setupPasscode(appName, passcode);
+      setAppName(res?.appName || appName);
+      updateAppNameUI();
+      els.setupAppName.value = '';
       els.setupPasscode.value = '';
       els.setupPasscodeConfirm.value = '';
       await enterWorkspace();
     } catch (err) {
-      els.setupError.textContent = err.message || 'Nem sikerült elmenteni a jelszót.';
+      els.setupError.textContent = err.message || 'Nem sikerült elmenteni a beállításokat.';
       els.setupError.classList.remove('hidden');
     } finally {
       els.setupSubmitBtn.disabled = false;
@@ -642,7 +691,11 @@ function bindEvents() {
 
     els.loginSubmitBtn.disabled = true;
     try {
-      await api.login(passcode);
+      const res = await api.login(passcode);
+      if (typeof res?.appName === 'string') {
+        setAppName(res.appName);
+        updateAppNameUI();
+      }
       els.loginPasscode.value = '';
       await enterWorkspace();
     } catch (err) {
@@ -728,6 +781,19 @@ function bindEvents() {
     }
   });
 
+  els.menuRenameApp.addEventListener('click', () => {
+    closePopovers();
+    openRenameAppModal({
+      currentName: state.appName,
+      onSubmit: async (newName) => {
+        const res = await api.updateAppName(newName);
+        setAppName(res?.appName || newName);
+        updateAppNameUI();
+        showToast('Az adatbázis neve módosítva.', 'success');
+      },
+    });
+  });
+
   els.menuChangePasscode.addEventListener('click', () => {
     closePopovers();
     openChangePasscodeModal({
@@ -780,11 +846,14 @@ function bindEvents() {
 async function init() {
   applyTheme(state.theme);
   updateThemeUI();
+  updateAppNameUI();
   bindEvents();
 
   try {
     const status = await api.authStatus();
     state.authStatus = status;
+    setAppName(status.appName || '');
+    updateAppNameUI();
     if (!status.initialized) {
       showScreen('setup');
     } else if (!status.authenticated) {
@@ -794,7 +863,7 @@ async function init() {
     }
   } catch (err) {
     showScreen('login');
-    els.loginError.textContent = err.message || 'Nem sikerült csatlakozni a WebDB szerverhez.';
+    els.loginError.textContent = err.message || 'Nem sikerült csatlakozni a szerverhez.';
     els.loginError.classList.remove('hidden');
   }
 }

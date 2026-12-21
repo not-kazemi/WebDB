@@ -351,13 +351,35 @@ func (s *Store) ActiveSessionCount() int {
 	return count
 }
 
-// SetupPasscode configures the initial passcode on first launch and opens the first session.
-func (s *Store) SetupPasscode(passcode, clientInfo string) (string, error) {
+// AppName returns the configured database display name.
+func (s *Store) AppName() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.auth.AppName
+}
+
+func validateAppName(name string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "", validationError("a név nem lehet üres")
+	}
+	if len([]rune(trimmed)) > 80 {
+		return "", validationError("a név legfeljebb 80 karakter lehet")
+	}
+	return trimmed, nil
+}
+
+// SetupPasscode configures the initial database name and passcode on first launch and opens the first session.
+func (s *Store) SetupPasscode(appName, passcode, clientInfo string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.auth.PasscodeHash != "" {
 		return "", ErrAlreadyInitialized
+	}
+	trimmedName, err := validateAppName(appName)
+	if err != nil {
+		return "", err
 	}
 	if len([]rune(passcode)) < 4 {
 		return "", validationError("a jelszónak legalább 4 karakter hosszúnak kell lennie")
@@ -370,6 +392,7 @@ func (s *Store) SetupPasscode(passcode, clientInfo string) (string, error) {
 
 	now := time.Now().UTC()
 	s.auth = AuthConfig{
+		AppName:      trimmedName,
 		PasscodeHash: hashHex,
 		PasscodeSalt: saltHex,
 		Iterations:   iterations,
@@ -385,6 +408,31 @@ func (s *Store) SetupPasscode(passcode, clientInfo string) (string, error) {
 		return "", err
 	}
 	return rawToken, nil
+}
+
+// UpdateAppName updates and persists the database display name.
+func (s *Store) UpdateAppName(name string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.auth.PasscodeHash == "" {
+		return "", ErrNotInitialized
+	}
+	trimmed, err := validateAppName(name)
+	if err != nil {
+		return "", err
+	}
+
+	prevName := s.auth.AppName
+	prevUpdated := s.auth.UpdatedAt
+	s.auth.AppName = trimmed
+	s.auth.UpdatedAt = time.Now().UTC()
+	if err := writeJSONAtomic(s.authPath, &s.auth); err != nil {
+		s.auth.AppName = prevName
+		s.auth.UpdatedAt = prevUpdated
+		return "", err
+	}
+	return trimmed, nil
 }
 
 // Login validates the passcode and creates a new session token.

@@ -66,9 +66,13 @@ func openBrowser(url string) {
 func printBanner(port int, host string, st *store.Store) {
 	localURL := fmt.Sprintf("http://localhost:%d", port)
 	lanURLs, tsURLs := server.DiscoverAddresses(port)
+	title := st.AppName()
+	if title == "" {
+		title = "Adatbázis szerver"
+	}
 
 	fmt.Println("============================================================")
-	fmt.Println("  WebDB — Közös munka-adatbázis")
+	fmt.Printf("  %s\n", title)
 	fmt.Println("============================================================")
 	fmt.Printf("  Figyelő cím:          %s:%d\n", host, port)
 	fmt.Printf("  Helyi megnyitás:      %s\n", localURL)
@@ -92,7 +96,7 @@ func printBanner(port int, host string, st *store.Store) {
 	fmt.Printf("  Adatbázis mappa:      %s\n", st.DataDir())
 	fmt.Printf("  Biztonsági mentések:  %s\n", st.BackupDir())
 	if !st.IsInitialized() {
-		fmt.Println("  Állapot:              Első indítás — nyissa meg a böngészőt a jelszó létrehozásához!")
+		fmt.Println("  Állapot:              Első indítás — nyissa meg a böngészőt a név és a jelszó beállításához!")
 	} else {
 		fmt.Println("  Állapot:              Fut és fogadja a csatlakozásokat")
 	}
@@ -126,7 +130,7 @@ func main() {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Nem sikerült elindítani a szervert a(z) %s címen: %v\n", addr, err)
-		fmt.Fprintf(os.Stderr, "Lehet, hogy már fut egy másik WebDB példány vagy más program használja a(z) %d portot.\n", *port)
+		fmt.Fprintf(os.Stderr, "Lehet, hogy már fut egy másik példány vagy más program használja a(z) %d portot.\n", *port)
 		os.Exit(1)
 	}
 
@@ -157,7 +161,7 @@ func main() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
-		fmt.Println("A WebDB biztonságosan leállt.")
+		fmt.Println("A szerver biztonságosan leállt.")
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			fmt.Fprintf(os.Stderr, "Szerver hiba: %v\n", err)

@@ -96,15 +96,21 @@ func TestMultiClientPasscodeChangeInvalidatesAllAndNotifiesSSE(t *testing.T) {
 		t.Fatalf("expected 401 before setup, got %d", resp.StatusCode)
 	}
 
-	// Client A performs first-launch passcode setup
-	resp, data = doJSON(t, clientA, http.MethodPost, ts.URL+"/api/auth/setup", map[string]any{"passcode": "teszt1234"})
-	if resp.StatusCode != http.StatusCreated || data["authenticated"] != true {
+	// Client A rejects blank app name
+	resp, _ = doJSON(t, clientA, http.MethodPost, ts.URL+"/api/auth/setup", map[string]any{"appName": "  ", "passcode": "teszt1234"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for blank appName, got %d", resp.StatusCode)
+	}
+
+	// Client A performs first-launch database name + passcode setup
+	resp, data = doJSON(t, clientA, http.MethodPost, ts.URL+"/api/auth/setup", map[string]any{"appName": "Kovács Műhely", "passcode": "teszt1234"})
+	if resp.StatusCode != http.StatusCreated || data["authenticated"] != true || data["appName"] != "Kovács Műhely" {
 		t.Fatalf("setup failed: %d %#v", resp.StatusCode, data)
 	}
 
 	// Client B logs in with the same passcode
 	resp, data = doJSON(t, clientB, http.MethodPost, ts.URL+"/api/auth/login", map[string]any{"passcode": "teszt1234"})
-	if resp.StatusCode != http.StatusOK || data["authenticated"] != true {
+	if resp.StatusCode != http.StatusOK || data["authenticated"] != true || data["appName"] != "Kovács Műhely" {
 		t.Fatalf("clientB login failed: %d %#v", resp.StatusCode, data)
 	}
 
@@ -146,6 +152,22 @@ func TestMultiClientPasscodeChangeInvalidatesAllAndNotifiesSSE(t *testing.T) {
 		t.Fatal("timed out waiting for SSE connected event")
 	}
 
+	// Client A renames the database — must broadcast settings_changed over SSE
+	resp, renameData := doJSON(t, clientA, http.MethodPut, ts.URL+"/api/settings/name", map[string]any{
+		"appName": "Kovács Műhely 2026",
+	})
+	if resp.StatusCode != http.StatusOK || renameData["appName"] != "Kovács Műhely 2026" {
+		t.Fatalf("rename failed: %d %#v", resp.StatusCode, renameData)
+	}
+	select {
+	case ev := <-eventCh:
+		if ev != "settings_changed" {
+			t.Fatalf("expected settings_changed event, got %q", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for settings_changed SSE event")
+	}
+
 	// Client A changes passcode — must broadcast auth_invalidated and return 401 on BOTH clients
 	resp, _ = doJSON(t, clientA, http.MethodPost, ts.URL+"/api/auth/change-passcode", map[string]any{
 		"currentPasscode": "teszt1234",
@@ -172,13 +194,19 @@ func TestMultiClientPasscodeChangeInvalidatesAllAndNotifiesSSE(t *testing.T) {
 	if respB.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("clientB must receive 401 after passcode change, got %d", respB.StatusCode)
 	}
+
+	// Logged-out auth status still exposes the custom appName for the login screen
+	respStatus, statusData := doJSON(t, clientB, http.MethodGet, ts.URL+"/api/auth/status", nil)
+	if respStatus.StatusCode != http.StatusOK || statusData["appName"] != "Kovács Műhely 2026" {
+		t.Fatalf("expected logged-out status to include updated appName, got %d %#v", respStatus.StatusCode, statusData)
+	}
 }
 
 func TestFieldAndRecordCRUDWithSoftDeleteRestore(t *testing.T) {
 	ts, _ := newTestEnv(t)
 	client := newClient(t)
 
-	doJSON(t, client, http.MethodPost, ts.URL+"/api/auth/setup", map[string]any{"passcode": "teszt1234"})
+	doJSON(t, client, http.MethodPost, ts.URL+"/api/auth/setup", map[string]any{"appName": "Teszt Adatbázis", "passcode": "teszt1234"})
 
 	// Create fields
 	resp, fieldRes := doJSON(t, client, http.MethodPost, ts.URL+"/api/fields", map[string]any{

@@ -29,6 +29,7 @@ function loadInitialSort() {
 }
 
 export const state = {
+  appName: '',
   theme: loadInitialTheme(),
   view: 'records', // 'records' | 'trash'
   sortConfig: loadInitialSort(),
@@ -39,6 +40,10 @@ export const state = {
   authStatus: { initialized: false, authenticated: false },
   authBannerMessage: '',
 };
+
+export function setAppName(name) {
+  state.appName = String(name || '').trim();
+}
 
 export function applyTheme(theme) {
   state.theme = theme === 'dark' ? 'dark' : 'light';

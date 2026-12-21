@@ -646,3 +646,63 @@ export function openNetworkInfoModal({ info, onCopied }) {
     });
   });
 }
+
+export function openRenameAppModal({ currentName, onSubmit }) {
+  const dialog = openModalShell({
+    id: 'modal-rename-app',
+    title: 'Adatbázis nevének módosítása',
+    bodyHtml: `
+      <form id="rename-app-form" novalidate class="stack-form">
+        <div class="form-field">
+          <label for="rename-app-input">Új név</label>
+          <input id="rename-app-input" type="text" maxlength="80" value="${escapeHtml(currentName || '')}" placeholder="pl. Műhely nyilvántartás">
+          <p class="form-hint">A módosítás minden csatlakozott eszközön azonnal megjelenik.</p>
+        </div>
+        <div id="rename-app-error" class="form-error hidden" role="alert"></div>
+      </form>
+    `,
+    footerHtml: `
+      <button type="button" class="btn btn-secondary" data-modal-close>Mégse</button>
+      <button id="save-app-name-btn" type="submit" form="rename-app-form" class="btn btn-primary">
+        Név mentése
+      </button>
+    `,
+    focusSelector: '#rename-app-input',
+  });
+
+  const form = dialog.querySelector('#rename-app-form');
+  const input = dialog.querySelector('#rename-app-input');
+  const errBox = dialog.querySelector('#rename-app-error');
+  const saveBtn = dialog.querySelector('#save-app-name-btn');
+
+  requestAnimationFrame(() => input.select());
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errBox.classList.add('hidden');
+
+    const name = input.value.trim();
+    if (!name) {
+      errBox.textContent = 'A név nem lehet üres.';
+      errBox.classList.remove('hidden');
+      input.focus();
+      return;
+    }
+    if (Array.from(name).length > 80) {
+      errBox.textContent = 'A név legfeljebb 80 karakter lehet.';
+      errBox.classList.remove('hidden');
+      input.focus();
+      return;
+    }
+
+    saveBtn.disabled = true;
+    try {
+      await onSubmit(name);
+      closeModal();
+    } catch (err) {
+      errBox.textContent = err.message || 'Nem sikerült módosítani a nevet.';
+      errBox.classList.remove('hidden');
+      saveBtn.disabled = false;
+    }
+  });
+}

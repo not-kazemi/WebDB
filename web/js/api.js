@@ -47,11 +47,13 @@ async function request(path, options = {}, { notifyUnauthorized = true } = {}) {
 
 export const api = {
   authStatus: () => request('/api/auth/status', { method: 'GET' }, { notifyUnauthorized: false }),
-  setupPasscode: (passcode) =>
-    request('/api/auth/setup', { method: 'POST', body: JSON.stringify({ passcode }) }, { notifyUnauthorized: false }),
+  setupPasscode: (appName, passcode) =>
+    request('/api/auth/setup', { method: 'POST', body: JSON.stringify({ appName, passcode }) }, { notifyUnauthorized: false }),
   login: (passcode) =>
     request('/api/auth/login', { method: 'POST', body: JSON.stringify({ passcode }) }, { notifyUnauthorized: false }),
   logout: () => request('/api/auth/logout', { method: 'POST' }, { notifyUnauthorized: false }),
+  updateAppName: (appName) =>
+    request('/api/settings/name', { method: 'PUT', body: JSON.stringify({ appName }) }),
   changePasscode: (currentPasscode, newPasscode) =>
     request(
       '/api/auth/change-passcode',
@@ -82,7 +84,7 @@ export const api = {
   getServerInfo: () => request('/api/server-info', { method: 'GET' }),
 };
 
-export function connectEvents({ onStatus, onDataChanged, onFieldsChanged, onAuthInvalidated }) {
+export function connectEvents({ onStatus, onDataChanged, onFieldsChanged, onSettingsChanged, onAuthInvalidated }) {
   const es = new EventSource('/api/events', { withCredentials: true });
   let closedByApp = false;
 
@@ -109,6 +111,18 @@ export function connectEvents({ onStatus, onDataChanged, onFieldsChanged, onAuth
   es.addEventListener('fields_changed', () => {
     if (!closedByApp) {
       onFieldsChanged?.();
+    }
+  });
+
+  es.addEventListener('settings_changed', (e) => {
+    if (!closedByApp) {
+      let payload = {};
+      try {
+        payload = JSON.parse(e.data || '{}');
+      } catch {
+        payload = {};
+      }
+      onSettingsChanged?.(payload);
     }
   });
 

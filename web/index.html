@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="WebDB — Egyszerű, közös, testreszabható munka-adatbázis helyi hálózatra és távoli eléréshez.">
-  <title>WebDB — Közös munka-adatbázis</title>
+  <meta name="description" content="Egyszerű, közös, testreszabható munka-adatbázis helyi hálózatra és távoli eléréshez.">
+  <title>Adatbázis</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23166f89'/%3E%3Crect x='7' y='8' width='18' height='4' rx='1.5' fill='%23ffffff'/%3E%3Crect x='7' y='14' width='11' height='4' rx='1.5' fill='%23ffffff' opacity='0.88'/%3E%3Crect x='20' y='14' width='5' height='4' rx='1.5' fill='%23b6e3ef'/%3E%3Crect x='7' y='20' width='18' height='4' rx='1.5' fill='%23ffffff' opacity='0.72'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -17,7 +17,7 @@
       </div>
     </div>
 
-    <!-- Első indítás: jelszó létrehozása -->
+    <!-- Első indítás: adatbázis neve és jelszó létrehozása -->
     <main id="setup-screen" class="centered-screen hidden" aria-labelledby="setup-title">
       <section class="auth-card">
         <div class="auth-card-top">
@@ -30,17 +30,22 @@
                 <rect x="3" y="16" width="18" height="4" rx="1.5" fill="currentColor" opacity="0.65"/>
               </svg>
             </span>
-            <span class="brand-word">WebDB</span>
+            <span id="setup-brand-name" class="brand-word">Új adatbázis</span>
           </div>
           <button id="setup-theme-toggle" type="button" class="icon-btn" aria-label="Téma váltása" title="Világos / Sötét mód"></button>
         </div>
 
-        <h1 id="setup-title" class="auth-title">Első indítás — Jelszó létrehozása</h1>
+        <h1 id="setup-title" class="auth-title">Első indítás — Adatbázis beállítása</h1>
         <p class="auth-subtitle">
-          Hozzon létre egy közös belépési jelszót. Ezzel tudnak belépni a munkahelyi Wi-Fi-ről és a beszállító gépéről is. A jelszó később bármikor módosítható.
+          Adjon nevet az adatbázisnak, és hozzon létre egy közös belépési jelszót. Mindkettő később bármikor módosítható.
         </p>
 
         <form id="setup-form" novalidate class="stack-form">
+          <div class="form-field">
+            <label for="setup-app-name">Adatbázis neve</label>
+            <input id="setup-app-name" name="appName" type="text" maxlength="80" autocomplete="organization" placeholder="pl. Műhely nyilvántartás">
+          </div>
+
           <div class="form-field">
             <label for="setup-passcode">Új jelszó</label>
             <div class="password-input-wrap">
@@ -60,7 +65,7 @@
           <div id="setup-error" class="form-error hidden" role="alert"></div>
 
           <button id="setup-submit-btn" type="submit" class="btn btn-primary btn-block">
-            Jelszó mentése és belépés
+            Mentés és belépés
           </button>
         </form>
       </section>
@@ -79,7 +84,7 @@
                 <rect x="3" y="16" width="18" height="4" rx="1.5" fill="currentColor" opacity="0.65"/>
               </svg>
             </span>
-            <span class="brand-word">WebDB</span>
+            <span id="login-brand-name" class="brand-word">Adatbázis</span>
           </div>
           <button id="login-theme-toggle" type="button" class="icon-btn" aria-label="Téma váltása" title="Világos / Sötét mód"></button>
         </div>
@@ -121,7 +126,7 @@
                   <rect x="3" y="16" width="18" height="4" rx="1.5" fill="currentColor" opacity="0.65"/>
                 </svg>
               </span>
-              <span class="brand-word">WebDB</span>
+              <span id="header-brand-name" class="brand-word">Adatbázis</span>
             </div>
             <div id="sync-status" class="sync-status" title="Valós idejű kapcsolat állapota">
               <span id="sync-dot" class="sync-dot" aria-hidden="true"></span>
@@ -151,6 +156,7 @@
                 <span>Beállítások</span>
               </button>
               <div id="settings-dropdown" class="popover-menu hidden" role="menu" aria-labelledby="settings-menu-btn">
+                <button id="menu-rename-app" type="button" class="menu-item" role="menuitem">Név módosítása</button>
                 <button id="menu-change-passcode" type="button" class="menu-item" role="menuitem">Jelszó módosítása</button>
                 <button id="menu-network-info" type="button" class="menu-item" role="menuitem">Hálózati elérés (Wi-Fi)</button>
                 <div class="menu-separator" role="separator"></div>

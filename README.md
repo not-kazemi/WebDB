@@ -10,8 +10,8 @@ Modern, **100% magyar nyelvű**, külső függőségektől mentes, saját gépen
   - Az eltávolítás megerősítést kér, és a sort külön biztonsági fájlba (`biztonsagi_mentes/torolt_adatok_mentes.json`) valamint egy megmásíthatatlan naplófájlba (`biztonsagi_mentes/torlesi_naplo.jsonl`) menti.
   - A **Lomtár** nézetből bármelyik eltávolított sor egyetlen kattintással visszaállítható.
 - **„Rendezés...” gomb és kattintható oszlopfejlécek**: növekvő/csökkenő rendezés bármelyik mező, létrehozás vagy módosítás ideje szerint, pontos **magyar ékezetes ábécé-sorrenddel**.
-- **Valós idejű szinkron (SSE)**: ha az egyik gépen hozzáadnak, módosítanak vagy törölnek egy sort, a többi nyitott böngészőben automatikusan frissül.
-- **Első indításos jelszóbeállítás + biztonságos jelszócsere**: a jelszó módosításakor minden csatlakozott eszköz azonnal kijelentkezik és újra be kell jelentkeznie.
+- **Valós idejű szinkron (SSE)**: ha az egyik gépen hozzáadnak, módosítanak vagy törölnek egy sort (vagy módosítják a nevet), a többi nyitott böngészőben automatikusan frissül.
+- **Első indításos név- és jelszóbeállítás + biztonságos jelszócsere**: az adatbázis neve első indításkor adható meg és később bármikor módosítható (**Beállítások → Név módosítása**); a jelszó módosításakor minden csatlakozott eszköz azonnal kijelentkezik és újra be kell jelentkeznie.
 - **Világos / Sötét mód** váltó.
 
 ## Gyors indítás

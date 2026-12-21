@@ -10,7 +10,7 @@ A **WebDB** egy egyszerű, teljesen magyar nyelvű, saját gépen futtatható mu
 2. Indítsa el duplakattintással a **`WebDB.exe`** fájlt.
    - Ha a Windows SmartScreen figyelmeztetést mutat (*„A Windows megvédte a számítógépét”*), kattintson a **További információk** → **Futtatás mindenképpen** gombra (ez normális saját készítésű programnál).
 3. A program automatikusan megnyitja a böngészőt a `http://localhost:8080` címen.
-4. **Első indítás — Jelszó létrehozása:** adjon meg egy közös belépési jelszót (legalább 4 karakter). Ezzel tud majd belépni a munkahelyi Wi-Fi-ről és a beszállító gépéről is.
+4. **Első indítás — Adatbázis beállítása:** adja meg az adatbázis nevét (később bármikor átírható a **Beállítások → Név módosítása** menüpontban), és hozzon létre egy közös belépési jelszót (legalább 4 karakter). Ezzel tud majd belépni a munkahelyi Wi-Fi-ről és a beszállító gépéről is.
 5. Az adatbázis teljesen üresen indul: kattintson a **Mezők kezelése** (vagy **+ Első mező létrehozása**) gombra, és hozzon létre tetszőleges oszlopokat (szöveg, hosszú szöveg, szám, dátum, legördülő lista, jelölőnégyzet).
 
 ---
