@@ -60,4 +60,4 @@ bash scripts/build_windows.sh
 
 
 ## Közreműködő
-Az alkalmazás fejlesztése a **Google Gemini** közreműködésével készült.
+Az alkalmazás fejlesztése a **Google Gemini** a **Claude** közreműködésével készült.
