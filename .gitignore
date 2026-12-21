@@ -12,3 +12,13 @@ dist/beallitasok.json.elozo
 dist/biztonsagi_mentes/
 dist/*.tmp
 webdb-linux
+
+# v1.2.0 futásidejű fájlok (naplók, konfiguráció, példány-zár, frissítés)
+logs/
+webdb_config.json
+webdb.instance.json
+*.old
+dist/logs/
+dist/webdb_config.json
+dist/webdb.instance.json
+dist/*.old

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -14,9 +15,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"webdb/internal/auth"
+	"webdb/internal/formula"
 )
 
 const (
@@ -27,8 +30,10 @@ const (
 	backupDirName      = "biztonsagi_mentes"
 	dailyBackupDirName = "napi_mentesek"
 	trashFileName      = "torolt_adatok_mentes.json"
+	changesFileName    = "valtozasok_mentes.json"
 	journalFileName    = "torlesi_naplo.jsonl"
 	maxDailyBackups    = 30
+	maxChangesHistory  = 500
 
 	Party1ID          = "party1"
 	Party2ID          = "party2"
@@ -65,7 +70,7 @@ func ValidationMessage(err error) string {
 	return strings.TrimPrefix(msg, prefix)
 }
 
-// Store persists active data, auth config, daily snapshots, and soft-delete backups safely on disk.
+// Store persists active data, auth config, daily snapshots, field-level change diffs, and soft-delete backups safely on disk.
 type Store struct {
 	mu                  sync.RWMutex
 	dataDir             string
@@ -74,15 +79,20 @@ type Store struct {
 	backupDir           string
 	dailyBackupDir      string
 	trashPath           string
+	changesPath         string
 	journalPath         string
 	lastDailyBackupDate string
+	maxDailySnapshots   int
+	maxDailySnapshotsMB int
+	activeOps           atomic.Int64
 
-	db    ActiveDatabase
-	auth  AuthConfig
-	trash TrashBackup
+	db      ActiveDatabase
+	auth    AuthConfig
+	trash   TrashBackup
+	changes ChangesBackup
 }
 
-// Open initializes or loads the database, auth settings, daily backups, and trash backup files from dataDir.
+// Open initializes or loads the database, auth settings, daily backups, changes history, and trash backup files from dataDir.
 func Open(dataDir string) (*Store, error) {
 	absDir, err := filepath.Abs(dataDir)
 	if err != nil {
@@ -101,17 +111,21 @@ func Open(dataDir string) (*Store, error) {
 	}
 
 	s := &Store{
-		dataDir:        absDir,
-		dbPath:         filepath.Join(absDir, activeDBFileName),
-		authPath:       filepath.Join(absDir, authConfigFileName),
-		backupDir:      backupDir,
-		dailyBackupDir: dailyDir,
-		trashPath:      filepath.Join(backupDir, trashFileName),
-		journalPath:    filepath.Join(backupDir, journalFileName),
+		dataDir:             absDir,
+		dbPath:              filepath.Join(absDir, activeDBFileName),
+		authPath:            filepath.Join(absDir, authConfigFileName),
+		backupDir:           backupDir,
+		dailyBackupDir:      dailyDir,
+		trashPath:           filepath.Join(backupDir, trashFileName),
+		changesPath:         filepath.Join(backupDir, changesFileName),
+		journalPath:         filepath.Join(backupDir, journalFileName),
+		maxDailySnapshots:   maxDailyBackups,
+		maxDailySnapshotsMB: defaultMaxSnapMB,
 		db: ActiveDatabase{
 			SchemaVersion: currentSchemaVersion,
 			Fields:        []Field{},
 			Records:       []Record{},
+			SavedFilters:  []SavedFilter{},
 		},
 		auth: AuthConfig{
 			Sessions: make(map[string]Session),
@@ -119,6 +133,10 @@ func Open(dataDir string) (*Store, error) {
 		trash: TrashBackup{
 			SchemaVersion: currentSchemaVersion,
 			Items:         []DeletedRecord{},
+		},
+		changes: ChangesBackup{
+			SchemaVersion: currentSchemaVersion,
+			Items:         []ChangeEntry{},
 		},
 	}
 
@@ -133,6 +151,9 @@ func Open(dataDir string) (*Store, error) {
 	}
 	if s.db.Records == nil {
 		s.db.Records = []Record{}
+	}
+	if s.db.SavedFilters == nil {
+		s.db.SavedFilters = []SavedFilter{}
 	}
 
 	if err := readJSONIfExists(s.authPath, &s.auth); err != nil {
@@ -149,6 +170,7 @@ func Open(dataDir string) (*Store, error) {
 			{
 				ID:           Party1ID,
 				Name:         defaultParty1Name,
+				Role:         RoleEditor,
 				PasscodeHash: s.auth.PasscodeHash,
 				PasscodeSalt: s.auth.PasscodeSalt,
 				Iterations:   s.auth.Iterations,
@@ -161,10 +183,20 @@ func Open(dataDir string) (*Store, error) {
 			if sess.PartyID == "" {
 				sess.PartyID = Party1ID
 				sess.PartyName = defaultParty1Name
+				sess.Role = RoleEditor
 				s.auth.Sessions[tokHash] = sess
 			}
 		}
 		authDirty = true
+	}
+	for i := range s.auth.Parties {
+		if s.auth.Parties[i].Role == "" {
+			if s.auth.Parties[i].ID == PartyReadOnlyID {
+				s.auth.Parties[i].Role = RoleReadOnly
+			} else {
+				s.auth.Parties[i].Role = RoleEditor
+			}
+		}
 	}
 
 	if err := readJSONIfExists(s.trashPath, &s.trash); err != nil {
@@ -175,6 +207,22 @@ func Open(dataDir string) (*Store, error) {
 	}
 	if s.trash.Items == nil {
 		s.trash.Items = []DeletedRecord{}
+	}
+
+	if err := readJSONIfExists(s.changesPath, &s.changes); err != nil {
+		return nil, fmt.Errorf("nem sikerült betölteni a változásnaplót (%s): %w", s.changesPath, err)
+	}
+	if s.changes.SchemaVersion == 0 {
+		s.changes.SchemaVersion = currentSchemaVersion
+	}
+	if s.changes.Items == nil {
+		s.changes.Items = []ChangeEntry{}
+	}
+
+	// Ensure formula fields are populated consistently on startup.
+	activeFields := s.listActiveFieldsLocked()
+	for i := range s.db.Records {
+		s.recomputeFormulasLocked(&s.db.Records[i], activeFields)
 	}
 
 	now := time.Now()
@@ -193,19 +241,67 @@ func Open(dataDir string) (*Store, error) {
 	return s, nil
 }
 
+// BeginOp increments the in-flight operation counter for graceful soft exit.
+func (s *Store) BeginOp() {
+	s.activeOps.Add(1)
+}
+
+// EndOp decrements the in-flight operation counter.
+func (s *Store) EndOp() {
+	s.activeOps.Add(-1)
+}
+
+// ActiveOps returns the number of currently running read/write operations.
+func (s *Store) ActiveOps() int64 {
+	n := s.activeOps.Load()
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
+// WaitOpsDone blocks until all in-flight operations complete or ctx is canceled.
+func (s *Store) WaitOpsDone(ctx context.Context) error {
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if s.ActiveOps() == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
 // DataDir returns the absolute path holding active data files.
 func (s *Store) DataDir() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.dataDir
 }
 
 // BackupDir returns the absolute path holding soft-deleted backup files.
 func (s *Store) BackupDir() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.backupDir
 }
 
 // DailyBackupDir returns the absolute path holding rolling daily database snapshots.
 func (s *Store) DailyBackupDir() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.dailyBackupDir
+}
+
+// ChangesPath returns the file path storing field-level edit diffs.
+func (s *Store) ChangesPath() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.changesPath
 }
 
 func readJSONIfExists(path string, dst any) error {
@@ -314,7 +410,11 @@ func (s *Store) maybeWriteDailyBackupLocked(now time.Time) {
 		return
 	}
 	s.lastDailyBackupDate = dateStr
-	pruneDailyBackups(s.dailyBackupDir, maxDailyBackups)
+	keep := s.maxDailySnapshots
+	if keep <= 0 {
+		keep = maxDailyBackups
+	}
+	pruneDailyBackups(s.dailyBackupDir, keep)
 }
 
 func pruneDailyBackups(dir string, keep int) {
@@ -381,17 +481,37 @@ func cloneMap(src map[string]any) map[string]any {
 	return dst
 }
 
+func cloneStringSlice(src []string) []string {
+	if src == nil {
+		return nil
+	}
+	out := make([]string, len(src))
+	copy(out, src)
+	return out
+}
+
 func cloneField(f Field) Field {
 	if f.Options != nil {
-		opts := make([]string, len(f.Options))
-		copy(opts, f.Options)
-		f.Options = opts
+		f.Options = cloneStringSlice(f.Options)
+	}
+	if f.HighlightRules != nil {
+		rules := make([]HighlightRule, len(f.HighlightRules))
+		copy(rules, f.HighlightRules)
+		f.HighlightRules = rules
+	}
+	if f.WipLimits != nil {
+		lim := make(map[string]int, len(f.WipLimits))
+		for k, v := range f.WipLimits {
+			lim[k] = v
+		}
+		f.WipLimits = lim
 	}
 	return f
 }
 
 func cloneRecord(r Record) Record {
 	r.Values = cloneMap(r.Values)
+	r.IgnoredDuplicates = cloneStringSlice(r.IgnoredDuplicates)
 	return r
 }
 
@@ -405,6 +525,13 @@ func cloneDeletedRecord(d DeletedRecord) DeletedRecord {
 	return d
 }
 
+func effectiveRole(p PartyAuth) string {
+	if p.Role == RoleReadOnly || p.ID == PartyReadOnlyID {
+		return RoleReadOnly
+	}
+	return RoleEditor
+}
+
 func (s *Store) findPartyLocked(id string) (int, *PartyAuth) {
 	for i := range s.auth.Parties {
 		if s.auth.Parties[i].ID == id {
@@ -414,13 +541,30 @@ func (s *Store) findPartyLocked(id string) (int, *PartyAuth) {
 	return -1, nil
 }
 
+func (s *Store) lookupPartyIDByNameLocked(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return ""
+	}
+	for _, p := range s.auth.Parties {
+		if strings.EqualFold(p.Name, trimmed) {
+			return p.ID
+		}
+	}
+	return ""
+}
+
 func (s *Store) listPartiesLocked() []PartyInfo {
 	out := make([]PartyInfo, 0, len(s.auth.Parties))
 	for _, p := range s.auth.Parties {
 		out = append(out, PartyInfo{
 			ID:          p.ID,
 			Name:        p.Name,
+			Role:        effectiveRole(p),
 			HasPasscode: p.PasscodeHash != "",
+			LastSeenAt:  p.LastSeenAt,
+			LastDevice:  p.LastDevice,
+			LastIP:      p.LastIP,
 		})
 	}
 	return out
@@ -444,7 +588,7 @@ func (s *Store) pruneSessionsLocked(now time.Time) bool {
 	return changed
 }
 
-func (s *Store) createSessionLocked(party PartyAuth, clientInfo string, now time.Time) (string, error) {
+func (s *Store) createSessionLocked(party PartyAuth, clientInfo, deviceCategory, deviceDetail string, now time.Time) (string, error) {
 	rawToken, tokenHash, err := auth.NewSessionToken()
 	if err != nil {
 		return "", err
@@ -454,15 +598,30 @@ func (s *Store) createSessionLocked(party PartyAuth, clientInfo string, now time
 		return "", err
 	}
 	s.pruneSessionsLocked(now)
+	role := effectiveRole(party)
 	s.auth.Sessions[tokenHash] = Session{
-		ID:          sessID,
-		AuthVersion: s.auth.AuthVersion,
-		PartyID:     party.ID,
-		PartyName:   party.Name,
-		CreatedAt:   now,
-		LastSeenAt:  now,
-		ExpiresAt:   now.Add(auth.SessionTTL),
-		ClientInfo:  strings.TrimSpace(clientInfo),
+		ID:             sessID,
+		AuthVersion:    s.auth.AuthVersion,
+		PartyID:        party.ID,
+		PartyName:      party.Name,
+		Role:           role,
+		CreatedAt:      now,
+		LastSeenAt:     now,
+		ExpiresAt:      now.Add(auth.SessionTTL),
+		ClientInfo:     strings.TrimSpace(clientInfo),
+		DeviceCategory: strings.TrimSpace(deviceCategory),
+		DeviceDetail:   strings.TrimSpace(deviceDetail),
+	}
+	if _, p := s.findPartyLocked(party.ID); p != nil {
+		p.LastSeenAt = now
+		p.LastIP = strings.TrimSpace(clientInfo)
+		if d := strings.TrimSpace(deviceDetail); d != "" {
+			if deviceCategory != "" && !strings.Contains(d, deviceCategory) {
+				p.LastDevice = deviceCategory + " (" + d + ")"
+			} else {
+				p.LastDevice = d
+			}
+		}
 	}
 	return rawToken, nil
 }
@@ -517,7 +676,7 @@ func validatePartyName(name, fallback string) (string, error) {
 	return trimmed, nil
 }
 
-// SetupPasscode configures the initial database name and 1 or 2 party passcodes on first launch.
+// SetupPasscode configures the initial database name and 1, 2, or 3 party passcodes (optional read-only viewer) on first launch.
 func (s *Store) SetupPasscode(in SetupInput, clientInfo string) (string, PartyInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -546,6 +705,7 @@ func (s *Store) SetupPasscode(in SetupInput, clientInfo string) (string, PartyIn
 		{
 			ID:           Party1ID,
 			Name:         p1Name,
+			Role:         RoleEditor,
 			PasscodeHash: hash1,
 			PasscodeSalt: salt1,
 			Iterations:   iter1,
@@ -574,9 +734,41 @@ func (s *Store) SetupPasscode(in SetupInput, clientInfo string) (string, PartyIn
 		parties = append(parties, PartyAuth{
 			ID:           Party2ID,
 			Name:         p2Name,
+			Role:         RoleEditor,
 			PasscodeHash: hash2,
 			PasscodeSalt: salt2,
 			Iterations:   iter2,
+		})
+	}
+
+	useParty3 := in.Party3Enabled || in.Party3Passcode != ""
+	if useParty3 {
+		p3Name, err := validatePartyName(in.Party3Name, defaultParty3Name)
+		if err != nil {
+			return "", PartyInfo{}, err
+		}
+		for _, existing := range parties {
+			if strings.EqualFold(existing.Name, p3Name) {
+				return "", PartyInfo{}, validationError("a megtekintő felhasználó neve nem egyezhet másik fél nevével")
+			}
+		}
+		if len([]rune(in.Party3Passcode)) < 4 {
+			return "", PartyInfo{}, validationError("a csak olvasható jelszónak legalább 4 karakter hosszúnak kell lennie")
+		}
+		if in.Party3Passcode == in.Party1Passcode || (useParty2 && in.Party3Passcode == in.Party2Passcode) {
+			return "", PartyInfo{}, validationError("a csak olvasható jelszó nem egyezhet másik fél jelszavával")
+		}
+		hash3, salt3, iter3, err := auth.HashPasscode(in.Party3Passcode)
+		if err != nil {
+			return "", PartyInfo{}, err
+		}
+		parties = append(parties, PartyAuth{
+			ID:           PartyReadOnlyID,
+			Name:         p3Name,
+			Role:         RoleReadOnly,
+			PasscodeHash: hash3,
+			PasscodeSalt: salt3,
+			Iterations:   iter3,
 		})
 	}
 
@@ -590,7 +782,7 @@ func (s *Store) SetupPasscode(in SetupInput, clientInfo string) (string, PartyIn
 		UpdatedAt:   now,
 		Sessions:    make(map[string]Session),
 	}
-	rawToken, err := s.createSessionLocked(parties[0], clientInfo, now)
+	rawToken, err := s.createSessionLocked(parties[0], clientInfo, "", "", now)
 	if err != nil {
 		s.auth = prevAuth
 		return "", PartyInfo{}, err
@@ -599,7 +791,7 @@ func (s *Store) SetupPasscode(in SetupInput, clientInfo string) (string, PartyIn
 		s.auth = prevAuth
 		return "", PartyInfo{}, err
 	}
-	return rawToken, PartyInfo{ID: parties[0].ID, Name: parties[0].Name, HasPasscode: true}, nil
+	return rawToken, PartyInfo{ID: parties[0].ID, Name: parties[0].Name, Role: RoleEditor, HasPasscode: true}, nil
 }
 
 // UpdateAppName updates and persists the database display name.
@@ -627,7 +819,7 @@ func (s *Store) UpdateAppName(name string) (string, error) {
 	return trimmed, nil
 }
 
-// UpdateParties updates generic party labels and optionally updates/adds/removes passcodes.
+// UpdateParties updates generic party labels and optionally updates/adds/removes passcodes (including optional read-only viewer).
 // Any passcode change increments AuthVersion and invalidates all active sessions.
 func (s *Store) UpdateParties(actorPartyID string, in UpdatePartiesInput) (bool, error) {
 	s.mu.Lock()
@@ -638,10 +830,18 @@ func (s *Store) UpdateParties(actorPartyID string, in UpdatePartiesInput) (bool,
 	}
 
 	existingP1 := s.auth.Parties[0]
+	existingP1.Role = RoleEditor
 	var existingP2 *PartyAuth
 	if _, p := s.findPartyLocked(Party2ID); p != nil && p.PasscodeHash != "" {
 		copyP2 := *p
+		copyP2.Role = RoleEditor
 		existingP2 = &copyP2
+	}
+	var existingP3 *PartyAuth
+	if _, p := s.findPartyLocked(PartyReadOnlyID); p != nil && p.PasscodeHash != "" {
+		copyP3 := *p
+		copyP3.Role = RoleReadOnly
+		existingP3 = &copyP3
 	}
 
 	p1Name, err := validatePartyName(in.Party1Name, existingP1.Name)
@@ -664,11 +864,29 @@ func (s *Store) UpdateParties(actorPartyID string, in UpdatePartiesInput) (bool,
 		}
 	}
 
+	p3NameDefault := defaultParty3Name
+	if existingP3 != nil {
+		p3NameDefault = existingP3.Name
+	}
+	p3Name := p3NameDefault
+	if in.Party3Enabled {
+		p3Name, err = validatePartyName(in.Party3Name, p3NameDefault)
+		if err != nil {
+			return false, err
+		}
+		if strings.EqualFold(p1Name, p3Name) || (in.Party2Enabled && strings.EqualFold(p2Name, p3Name)) {
+			return false, validationError("a megtekintő felhasználó neve nem egyezhet másik fél nevével")
+		}
+	}
+
 	p1Change := in.Party1NewPasscode != ""
 	p2Change := in.Party2Enabled && in.Party2NewPasscode != ""
 	p2Add := in.Party2Enabled && existingP2 == nil
 	p2Remove := !in.Party2Enabled && existingP2 != nil
-	passcodesChanged := p1Change || p2Change || p2Add || p2Remove
+	p3Change := in.Party3Enabled && in.Party3NewPasscode != ""
+	p3Add := in.Party3Enabled && existingP3 == nil
+	p3Remove := !in.Party3Enabled && existingP3 != nil
+	passcodesChanged := p1Change || p2Change || p2Add || p2Remove || p3Change || p3Add || p3Remove
 
 	if passcodesChanged {
 		_, actor := s.findPartyLocked(actorPartyID)
@@ -687,25 +905,65 @@ func (s *Store) UpdateParties(actorPartyID string, in UpdatePartiesInput) (bool,
 		if p2Change && len([]rune(in.Party2NewPasscode)) < 4 {
 			return false, validationError("a 2. fél új jelszavának legalább 4 karakter hosszúnak kell lennie")
 		}
+		if p3Add && len([]rune(in.Party3NewPasscode)) < 4 {
+			return false, validationError("a csak olvasható jelszónak legalább 4 karakter hosszúnak kell lennie")
+		}
+		if p3Change && len([]rune(in.Party3NewPasscode)) < 4 {
+			return false, validationError("a csak olvasható új jelszónak legalább 4 karakter hosszúnak kell lennie")
+		}
 
-		// Prevent passcode collisions between party 1 and party 2.
-		if p1Change && p2Change {
-			if in.Party1NewPasscode == in.Party2NewPasscode {
-				return false, validationError("a két fél jelszava nem lehet azonos")
+		// Prevent passcode collisions across all enabled parties.
+		checkDistinct := func(newA string, other *PartyAuth, otherNew string, errMsg string) error {
+			if newA == "" {
+				return nil
 			}
-		} else if p1Change && in.Party2Enabled && existingP2 != nil {
-			if auth.VerifyPasscode(in.Party1NewPasscode, existingP2.PasscodeHash, existingP2.PasscodeSalt, existingP2.Iterations) {
-				return false, validationError("a két fél jelszava nem lehet azonos")
+			if otherNew != "" {
+				if newA == otherNew {
+					return validationError(errMsg)
+				}
+				return nil
 			}
-		} else if p2Change {
-			if auth.VerifyPasscode(in.Party2NewPasscode, existingP1.PasscodeHash, existingP1.PasscodeSalt, existingP1.Iterations) {
-				return false, validationError("a két fél jelszava nem lehet azonos")
+			if other != nil && auth.VerifyPasscode(newA, other.PasscodeHash, other.PasscodeSalt, other.Iterations) {
+				return validationError(errMsg)
+			}
+			return nil
+		}
+
+		if in.Party2Enabled {
+			if err := checkDistinct(in.Party1NewPasscode, existingP2, in.Party2NewPasscode, "a két fél jelszava nem lehet azonos"); err != nil {
+				return false, err
+			}
+			if !p1Change {
+				if err := checkDistinct(in.Party2NewPasscode, &existingP1, "", "a két fél jelszava nem lehet azonos"); err != nil {
+					return false, err
+				}
+			}
+		}
+		if in.Party3Enabled {
+			if err := checkDistinct(in.Party1NewPasscode, existingP3, in.Party3NewPasscode, "a csak olvasható jelszó nem egyezhet másik fél jelszavával"); err != nil {
+				return false, err
+			}
+			if !p1Change {
+				if err := checkDistinct(in.Party3NewPasscode, &existingP1, "", "a csak olvasható jelszó nem egyezhet másik fél jelszavával"); err != nil {
+					return false, err
+				}
+			}
+			if in.Party2Enabled {
+				if err := checkDistinct(in.Party2NewPasscode, existingP3, in.Party3NewPasscode, "a csak olvasható jelszó nem egyezhet másik fél jelszavával"); err != nil {
+					return false, err
+				}
+				if !p2Change {
+					if err := checkDistinct(in.Party3NewPasscode, existingP2, "", "a csak olvasható jelszó nem egyezhet másik fél jelszavával"); err != nil {
+						return false, err
+					}
+				}
 			}
 		}
 	}
 
 	nextP1 := existingP1
 	nextP1.Name = p1Name
+	nextP1.Role = RoleEditor
 	if p1Change {
 		h, salt, iter, err := auth.HashPasscode(in.Party1NewPasscode)
 		if err != nil {
@@ -722,9 +980,10 @@ func (s *Store) UpdateParties(actorPartyID string, in UpdatePartiesInput) (bool,
 		if existingP2 != nil {
 			nextP2 = *existingP2
 		} else {
-			nextP2 = PartyAuth{ID: Party2ID}
+			nextP2 = PartyAuth{ID: Party2ID, Role: RoleEditor}
 		}
 		nextP2.Name = p2Name
+		nextP2.Role = RoleEditor
 		if p2Change {
 			h, salt, iter, err := auth.HashPasscode(in.Party2NewPasscode)
 			if err != nil {
@@ -735,6 +994,26 @@ func (s *Store) UpdateParties(actorPartyID string, in UpdatePartiesInput) (bool,
 			nextP2.Iterations = iter
 		}
 		nextParties = append(nextParties, nextP2)
+	}
+	if in.Party3Enabled {
+		var nextP3 PartyAuth
+		if existingP3 != nil {
+			nextP3 = *existingP3
+		} else {
+			nextP3 = PartyAuth{ID: PartyReadOnlyID, Role: RoleReadOnly}
+		}
+		nextP3.Name = p3Name
+		nextP3.Role = RoleReadOnly
+		if p3Change {
+			h, salt, iter, err := auth.HashPasscode(in.Party3NewPasscode)
+			if err != nil {
+				return false, err
+			}
+			nextP3.PasscodeHash = h
+			nextP3.PasscodeSalt = salt
+			nextP3.Iterations = iter
+		}
+		nextParties = append(nextParties, nextP3)
 	}
 
 	prevAuth := s.auth
@@ -774,9 +1053,15 @@ func (s *Store) ChangePasscode(actorPartyID, currentPasscode, newPasscode string
 		CurrentPasscode: currentPasscode,
 		Party1Name:      parties[0].Name,
 	}
-	if len(parties) > 1 {
-		in.Party2Enabled = true
-		in.Party2Name = parties[1].Name
+	for _, p := range parties {
+		switch p.ID {
+		case Party2ID:
+			in.Party2Enabled = true
+			in.Party2Name = p.Name
+		case PartyReadOnlyID:
+			in.Party3Enabled = true
+			in.Party3Name = p.Name
+		}
 	}
 	if actorPartyID == Party2ID && in.Party2Enabled {
 		in.Party2NewPasscode = newPasscode
@@ -810,6 +1095,11 @@ func (s *Store) ResetPasscodes() error {
 
 // Login validates the passcode against all configured parties and creates a new session token.
 func (s *Store) Login(passcode, clientInfo string) (string, PartyInfo, error) {
+	return s.LoginWithDevice(passcode, clientInfo, "", "")
+}
+
+// LoginWithDevice validates the passcode and attaches detected device metadata to the session and party.
+func (s *Store) LoginWithDevice(passcode, clientInfo, deviceCategory, deviceDetail string) (string, PartyInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -829,14 +1119,73 @@ func (s *Store) Login(passcode, clientInfo string) (string, PartyInfo, error) {
 		return "", PartyInfo{}, ErrInvalidPasscode
 	}
 
-	rawToken, err := s.createSessionLocked(*matched, clientInfo, time.Now().UTC())
+	rawToken, err := s.createSessionLocked(*matched, clientInfo, deviceCategory, deviceDetail, time.Now().UTC())
 	if err != nil {
 		return "", PartyInfo{}, err
 	}
 	if err := writeJSONAtomic(s.authPath, &s.auth); err != nil {
 		return "", PartyInfo{}, err
 	}
-	return rawToken, PartyInfo{ID: matched.ID, Name: matched.Name, HasPasscode: true}, nil
+	return rawToken, PartyInfo{
+		ID:          matched.ID,
+		Name:        matched.Name,
+		Role:        effectiveRole(*matched),
+		HasPasscode: true,
+		LastSeenAt:  matched.LastSeenAt,
+		LastDevice:  matched.LastDevice,
+		LastIP:      matched.LastIP,
+	}, nil
+}
+
+// TouchSessionActivity updates last-seen timestamp and device info (throttled to avoid excessive disk writes).
+func (s *Store) TouchSessionActivity(rawToken, ip, deviceCategory, deviceDetail string) {
+	if rawToken == "" {
+		return
+	}
+	tokenHash := auth.HashToken(rawToken)
+	now := time.Now().UTC()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sess, ok := s.auth.Sessions[tokenHash]
+	if !ok || sess.AuthVersion != s.auth.AuthVersion {
+		return
+	}
+	deviceStr := strings.TrimSpace(deviceDetail)
+	if deviceCategory != "" && deviceStr != "" && !strings.Contains(deviceStr, deviceCategory) {
+		deviceStr = deviceCategory + " (" + deviceStr + ")"
+	} else if deviceStr == "" {
+		deviceStr = deviceCategory
+	}
+
+	sameDevice := sess.DeviceCategory == deviceCategory && sess.DeviceDetail == deviceDetail && sess.ClientInfo == ip
+	if sameDevice && now.Sub(sess.LastSeenAt) < 30*time.Second {
+		return
+	}
+
+	sess.LastSeenAt = now
+	if ip != "" {
+		sess.ClientInfo = ip
+	}
+	if deviceCategory != "" {
+		sess.DeviceCategory = deviceCategory
+	}
+	if deviceDetail != "" {
+		sess.DeviceDetail = deviceDetail
+	}
+	s.auth.Sessions[tokenHash] = sess
+
+	if _, p := s.findPartyLocked(sess.PartyID); p != nil {
+		p.LastSeenAt = now
+		if ip != "" {
+			p.LastIP = ip
+		}
+		if deviceStr != "" {
+			p.LastDevice = deviceStr
+		}
+	}
+	_ = writeJSONAtomic(s.authPath, &s.auth)
 }
 
 // ValidateSession verifies a raw cookie token against active sessions and current AuthVersion.
@@ -863,6 +1212,10 @@ func (s *Store) ValidateSession(rawToken string) (Session, bool) {
 	}
 	if _, p := s.findPartyLocked(sess.PartyID); p != nil {
 		sess.PartyName = p.Name
+		sess.Role = effectiveRole(*p)
+	}
+	if sess.Role == "" {
+		sess.Role = RoleEditor
 	}
 	return sess, true
 }
@@ -941,19 +1294,90 @@ func cleanOptions(raw []string) []string {
 	return out
 }
 
+func cleanAffix(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if len([]rune(trimmed)) > 20 {
+		return "", validationError("a jelölő / előtag legfeljebb 20 karakter lehet")
+	}
+	return trimmed, nil
+}
+
+func cleanHighlightRules(raw []HighlightRule) []HighlightRule {
+	if len(raw) == 0 {
+		return nil
+	}
+	validCond := map[string]bool{
+		"eq": true, "neq": true, "contains": true,
+		"lt": true, "lte": true, "gt": true, "gte": true,
+		"overdue": true, "due_soon": true, "empty": true, "not_empty": true,
+	}
+	validColors := map[string]bool{
+		"red": true, "amber": true, "green": true, "blue": true, "slate": true,
+	}
+	out := make([]HighlightRule, 0, len(raw))
+	for _, r := range raw {
+		cond := strings.ToLower(strings.TrimSpace(r.Condition))
+		if !validCond[cond] {
+			continue
+		}
+		color := strings.ToLower(strings.TrimSpace(r.Color))
+		if !validColors[color] {
+			color = "amber"
+		}
+		out = append(out, HighlightRule{
+			Condition: cond,
+			Value:     strings.TrimSpace(r.Value),
+			Color:     color,
+			Label:     strings.TrimSpace(r.Label),
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func cleanWipLimits(raw map[string]int) map[string]int {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]int)
+	for k, v := range raw {
+		key := strings.TrimSpace(k)
+		if key == "" || v <= 0 {
+			continue
+		}
+		out[key] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // CreateField adds a new dynamic field to the database schema.
 func (s *Store) CreateField(name string, ftype FieldType, required bool, options []string) (Field, error) {
+	return s.CreateFieldWithMeta(FieldInput{
+		Name:     name,
+		Type:     ftype,
+		Required: required,
+		Options:  options,
+	})
+}
+
+// CreateFieldWithMeta creates a field with optional prefix/suffix indicators, formula, highlight rules, and WIP limits.
+func (s *Store) CreateFieldWithMeta(in FieldInput) (Field, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	trimmedName := strings.TrimSpace(name)
+	trimmedName := strings.TrimSpace(in.Name)
 	if trimmedName == "" {
 		return Field{}, validationError("a mező neve nem lehet üres")
 	}
 	if len([]rune(trimmedName)) > 80 {
 		return Field{}, validationError("a mező neve legfeljebb 80 karakter lehet")
 	}
-	if !ftype.IsValid() {
+	if !in.Type.IsValid() {
 		return Field{}, validationError("ismeretlen mezőtípus")
 	}
 
@@ -964,10 +1388,30 @@ func (s *Store) CreateField(name string, ftype FieldType, required bool, options
 	}
 
 	var cleanedOpts []string
-	if ftype == FieldSelect {
-		cleanedOpts = cleanOptions(options)
+	if in.Type == FieldSelect {
+		cleanedOpts = cleanOptions(in.Options)
 		if len(cleanedOpts) == 0 {
 			return Field{}, validationError("a legördülő listához legalább egy választható értéket meg kell adni")
+		}
+	}
+
+	prefix, err := cleanAffix(in.Prefix)
+	if err != nil {
+		return Field{}, err
+	}
+	suffix, err := cleanAffix(in.Suffix)
+	if err != nil {
+		return Field{}, err
+	}
+
+	formulaExpr := ""
+	required := in.Required
+	if in.Type == FieldFormula {
+		required = false
+		formulaExpr = strings.TrimSpace(in.Formula)
+		known := s.fieldNamesForFormulaLocked(trimmedName)
+		if err := formula.Validate(formulaExpr, known); err != nil {
+			return Field{}, validationError("érvénytelen képlet: " + err.Error())
 		}
 	}
 
@@ -984,17 +1428,28 @@ func (s *Store) CreateField(name string, ftype FieldType, required bool, options
 	}
 	now := time.Now().UTC()
 	field := Field{
-		ID:        id,
-		Name:      trimmedName,
-		Type:      ftype,
-		Required:  required,
-		Options:   cleanedOpts,
-		Order:     maxOrder + 1,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:             id,
+		Name:           trimmedName,
+		Type:           in.Type,
+		Required:       required,
+		Options:        cleanedOpts,
+		Prefix:         prefix,
+		Suffix:         suffix,
+		Formula:        formulaExpr,
+		HighlightRules: cleanHighlightRules(in.HighlightRules),
+		WipLimits:      cleanWipLimits(in.WipLimits),
+		Order:          maxOrder + 1,
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 
 	s.db.Fields = append(s.db.Fields, field)
+	if field.Type == FieldFormula {
+		activeFields := s.listActiveFieldsLocked()
+		for i := range s.db.Records {
+			s.recomputeFormulasLocked(&s.db.Records[i], activeFields)
+		}
+	}
 	if err := writeJSONAtomic(s.dbPath, &s.db); err != nil {
 		s.db.Fields = s.db.Fields[:len(s.db.Fields)-1]
 		return Field{}, err
@@ -1005,6 +1460,16 @@ func (s *Store) CreateField(name string, ftype FieldType, required bool, options
 
 // UpdateField updates field metadata while keeping Field.ID immutable so existing record values survive.
 func (s *Store) UpdateField(id, name string, ftype FieldType, required bool, options []string) (Field, error) {
+	return s.UpdateFieldWithMeta(id, FieldInput{
+		Name:     name,
+		Type:     ftype,
+		Required: required,
+		Options:  options,
+	})
+}
+
+// UpdateFieldWithMeta updates field metadata including indicators, formula, highlights, and WIP limits.
+func (s *Store) UpdateFieldWithMeta(id string, in FieldInput) (Field, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1019,14 +1484,14 @@ func (s *Store) UpdateField(id, name string, ftype FieldType, required bool, opt
 		return Field{}, ErrNotFound
 	}
 
-	trimmedName := strings.TrimSpace(name)
+	trimmedName := strings.TrimSpace(in.Name)
 	if trimmedName == "" {
 		return Field{}, validationError("a mező neve nem lehet üres")
 	}
 	if len([]rune(trimmedName)) > 80 {
 		return Field{}, validationError("a mező neve legfeljebb 80 karakter lehet")
 	}
-	if !ftype.IsValid() {
+	if !in.Type.IsValid() {
 		return Field{}, validationError("ismeretlen mezőtípus")
 	}
 
@@ -1037,28 +1502,90 @@ func (s *Store) UpdateField(id, name string, ftype FieldType, required bool, opt
 	}
 
 	var cleanedOpts []string
-	if ftype == FieldSelect {
-		cleanedOpts = cleanOptions(options)
+	if in.Type == FieldSelect {
+		cleanedOpts = cleanOptions(in.Options)
 		if len(cleanedOpts) == 0 {
 			return Field{}, validationError("a legördülő listához legalább egy választható értéket meg kell adni")
 		}
 	}
 
-	prev := s.db.Fields[idx]
+	prefix, err := cleanAffix(in.Prefix)
+	if err != nil {
+		return Field{}, err
+	}
+	suffix, err := cleanAffix(in.Suffix)
+	if err != nil {
+		return Field{}, err
+	}
+
+	formulaExpr := ""
+	required := in.Required
+	if in.Type == FieldFormula {
+		required = false
+		formulaExpr = strings.TrimSpace(in.Formula)
+		known := s.fieldNamesForFormulaLocked(id)
+		if err := formula.Validate(formulaExpr, known); err != nil {
+			return Field{}, validationError("érvénytelen képlet: " + err.Error())
+		}
+	}
+
+	prev := cloneField(s.db.Fields[idx])
 	updated := prev
 	updated.Name = trimmedName
-	updated.Type = ftype
+	updated.Type = in.Type
 	updated.Required = required
 	updated.Options = cleanedOpts
+	updated.Prefix = prefix
+	updated.Suffix = suffix
+	updated.Formula = formulaExpr
+	if in.HighlightRules != nil {
+		updated.HighlightRules = cleanHighlightRules(in.HighlightRules)
+	}
+	if in.WipLimits != nil {
+		updated.WipLimits = cleanWipLimits(in.WipLimits)
+	}
 	updated.UpdatedAt = time.Now().UTC()
 
 	s.db.Fields[idx] = updated
+	activeFields := s.listActiveFieldsLocked()
+	for i := range s.db.Records {
+		s.recomputeFormulasLocked(&s.db.Records[i], activeFields)
+	}
 	if err := writeJSONAtomic(s.dbPath, &s.db); err != nil {
 		s.db.Fields[idx] = prev
 		return Field{}, err
 	}
 	s.maybeWriteDailyBackupLocked(time.Now())
 	return cloneField(updated), nil
+}
+
+// UpdateFieldWipLimits updates per-column WIP warning limits for a select field.
+func (s *Store) UpdateFieldWipLimits(id string, limits map[string]int) (Field, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := -1
+	for i, f := range s.db.Fields {
+		if f.ID == id && !f.Archived {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return Field{}, ErrNotFound
+	}
+	if s.db.Fields[idx].Type != FieldSelect {
+		return Field{}, validationError("WIP-limit csak legördülő lista mezőhöz állítható be")
+	}
+
+	prev := cloneField(s.db.Fields[idx])
+	s.db.Fields[idx].WipLimits = cleanWipLimits(limits)
+	s.db.Fields[idx].UpdatedAt = time.Now().UTC()
+	if err := writeJSONAtomic(s.dbPath, &s.db); err != nil {
+		s.db.Fields[idx] = prev
+		return Field{}, err
+	}
+	return cloneField(s.db.Fields[idx]), nil
 }
 
 // ReorderFields assigns sequential Order indices according to orderedIDs.
@@ -1176,6 +1703,9 @@ func (s *Store) TrashCount() int {
 }
 
 func normalizeValueForField(f Field, raw any) (any, error) {
+	if f.Type == FieldFormula {
+		return nil, nil
+	}
 	switch f.Type {
 	case FieldBoolean:
 		if raw == nil {
@@ -1207,6 +1737,10 @@ func normalizeValueForField(f Field, raw any) (any, error) {
 				return nil, validationError(fmt.Sprintf("a(z) „%s” mezőbe érvényes számot adjon meg", f.Name))
 			}
 			return v, nil
+		case int:
+			return float64(v), nil
+		case int64:
+			return float64(v), nil
 		case json.Number:
 			n, err := v.Float64()
 			if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
@@ -1220,6 +1754,10 @@ func normalizeValueForField(f Field, raw any) (any, error) {
 					return nil, validationError(fmt.Sprintf("a(z) „%s” mező kitöltése kötelező", f.Name))
 				}
 				return nil, nil
+			}
+			if strings.HasPrefix(trimmed, "=") {
+				// Preserve inline formula expression for evalInlineNumberExpressionsLocked.
+				return trimmed, nil
 			}
 			normalized := strings.ReplaceAll(strings.ReplaceAll(trimmed, " ", ""), ",", ".")
 			n, err := strconv.ParseFloat(normalized, 64)
@@ -1293,6 +1831,239 @@ func normalizeValueForField(f Field, raw any) (any, error) {
 	}
 }
 
+func (s *Store) fieldNamesForFormulaLocked(excludeIDOrName string) []string {
+	var names []string
+	for _, f := range s.db.Fields {
+		if f.Archived {
+			continue
+		}
+		if f.ID == excludeIDOrName || strings.EqualFold(f.Name, excludeIDOrName) {
+			continue
+		}
+		if f.Type == FieldNumber || f.Type == FieldFormula || f.Type == FieldBoolean {
+			names = append(names, f.Name)
+		}
+	}
+	return names
+}
+
+func toFloat64(val any) (float64, bool) {
+	switch v := val.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, false
+		}
+		return v, true
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case json.Number:
+		n, err := v.Float64()
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+			return 0, false
+		}
+		return n, true
+	case bool:
+		if v {
+			return 1, true
+		}
+		return 0, true
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" || strings.HasPrefix(trimmed, "=") {
+			return 0, false
+		}
+		normalized := strings.ReplaceAll(strings.ReplaceAll(trimmed, " ", ""), ",", ".")
+		n, err := strconv.ParseFloat(normalized, 64)
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+			return 0, false
+		}
+		return n, true
+	default:
+		return 0, false
+	}
+}
+
+func buildNumericVarMap(fields []Field, values map[string]any) map[string]float64 {
+	vars := make(map[string]float64, len(fields))
+	for _, f := range fields {
+		norm := formula.NormalizeIdentifier(f.Name)
+		if norm == "" {
+			continue
+		}
+		if fl, ok := toFloat64(values[f.ID]); ok {
+			vars[norm] = fl
+		}
+	}
+	return vars
+}
+
+func (s *Store) evalInlineNumberExpressionsLocked(fields []Field, values map[string]any) error {
+	vars := buildNumericVarMap(fields, values)
+	for _, f := range fields {
+		if f.Type != FieldNumber {
+			continue
+		}
+		str, ok := values[f.ID].(string)
+		if !ok || !strings.HasPrefix(strings.TrimSpace(str), "=") {
+			continue
+		}
+		val, _, err := formula.EvaluateExpressionString(str, vars)
+		if err != nil {
+			return validationError(fmt.Sprintf("a(z) „%s” mező képlethibája: %s", f.Name, err.Error()))
+		}
+		values[f.ID] = val
+		vars[formula.NormalizeIdentifier(f.Name)] = val
+	}
+	return nil
+}
+
+func (s *Store) recomputeFormulasLocked(rec *Record, fields []Field) {
+	if rec == nil {
+		return
+	}
+	if rec.Values == nil {
+		rec.Values = make(map[string]any)
+	}
+	var formulaFields []Field
+	for _, f := range fields {
+		if f.Type == FieldFormula && strings.TrimSpace(f.Formula) != "" {
+			formulaFields = append(formulaFields, f)
+		}
+	}
+	if len(formulaFields) == 0 {
+		return
+	}
+
+	// Build dependency names for cycle avoidance.
+	formulaNames := make(map[string]Field, len(formulaFields))
+	for _, f := range formulaFields {
+		formulaNames[formula.NormalizeIdentifier(f.Name)] = f
+	}
+	vars := buildNumericVarMap(fields, rec.Values)
+	resolved := make(map[string]bool, len(formulaFields))
+
+	// Iterative resolution handles chained formulas while ignoring circular dependencies cleanly.
+	for pass := 0; pass < len(formulaFields); pass++ {
+		progressed := false
+		for _, f := range formulaFields {
+			if resolved[f.ID] {
+				continue
+			}
+			refs, err := formula.ExtractReferences(f.Formula)
+			if err != nil {
+				rec.Values[f.ID] = nil
+				resolved[f.ID] = true
+				continue
+			}
+			wait := false
+			for _, ref := range refs {
+				if depField, isFormulaDep := formulaNames[ref]; isFormulaDep && !resolved[depField.ID] {
+					wait = true
+					break
+				}
+			}
+			if wait {
+				continue
+			}
+			val, err := formula.Evaluate(f.Formula, vars)
+			if err != nil {
+				rec.Values[f.ID] = nil
+			} else {
+				rounded := math.Round(val*1e6) / 1e6
+				rec.Values[f.ID] = rounded
+				vars[formula.NormalizeIdentifier(f.Name)] = rounded
+			}
+			resolved[f.ID] = true
+			progressed = true
+		}
+		if !progressed {
+			break
+		}
+	}
+	for _, f := range formulaFields {
+		if !resolved[f.ID] {
+			rec.Values[f.ID] = nil
+		}
+	}
+}
+
+func (s *Store) maxBoardOrderLocked() float64 {
+	var maxOrd float64
+	for _, r := range s.db.Records {
+		if r.BoardOrder > maxOrd {
+			maxOrd = r.BoardOrder
+		}
+	}
+	return maxOrd
+}
+
+func valuesEqualForDiff(f Field, a, b any) bool {
+	if f.Type == FieldBoolean {
+		ab, _ := a.(bool)
+		bb, _ := b.(bool)
+		return ab == bb
+	}
+	aEmpty := a == nil || strings.TrimSpace(fmt.Sprint(a)) == ""
+	bEmpty := b == nil || strings.TrimSpace(fmt.Sprint(b)) == ""
+	if aEmpty && bEmpty {
+		return true
+	}
+	if aEmpty != bEmpty {
+		return false
+	}
+	if f.Type == FieldNumber {
+		af, aok := toFloat64(a)
+		bf, bok := toFloat64(b)
+		if aok && bok {
+			return math.Abs(af-bf) < 1e-9
+		}
+	}
+	return fmt.Sprint(a) == fmt.Sprint(b)
+}
+
+func computeFieldDiffs(fields []Field, oldVals, newVals map[string]any) []FieldDiff {
+	var diffs []FieldDiff
+	for _, f := range fields {
+		if f.Type == FieldFormula {
+			continue
+		}
+		ov := oldVals[f.ID]
+		nv := newVals[f.ID]
+		if !valuesEqualForDiff(f, ov, nv) {
+			diffs = append(diffs, FieldDiff{
+				FieldID:   f.ID,
+				FieldName: f.Name,
+				OldValue:  ov,
+				NewValue:  nv,
+			})
+		}
+	}
+	return diffs
+}
+
+func summarizeRecordLabel(fields []Field, vals map[string]any) string {
+	for _, f := range fields {
+		if f.Type == FieldText {
+			if s := strings.TrimSpace(fmt.Sprint(vals[f.ID])); s != "" && vals[f.ID] != nil {
+				return s
+			}
+		}
+	}
+	for _, f := range fields {
+		if f.Type == FieldBoolean || f.Type == FieldFormula {
+			continue
+		}
+		if vals[f.ID] != nil {
+			if s := strings.TrimSpace(fmt.Sprint(vals[f.ID])); s != "" {
+				return s
+			}
+		}
+	}
+	return "Névtelen elem"
+}
+
 // CreateRecord validates and inserts a new record into the active database with actor attribution.
 func (s *Store) CreateRecord(values map[string]any, actor string) (Record, error) {
 	s.mu.Lock()
@@ -1305,6 +2076,9 @@ func (s *Store) CreateRecord(values map[string]any, actor string) (Record, error
 
 	normalized := make(map[string]any, len(activeFields))
 	for _, f := range activeFields {
+		if f.Type == FieldFormula {
+			continue
+		}
 		var raw any
 		if values != nil {
 			raw = values[f.ID]
@@ -1315,6 +2089,9 @@ func (s *Store) CreateRecord(values map[string]any, actor string) (Record, error
 		}
 		normalized[f.ID] = val
 	}
+	if err := s.evalInlineNumberExpressionsLocked(activeFields, normalized); err != nil {
+		return Record{}, err
+	}
 
 	id, err := newID("rec")
 	if err != nil {
@@ -1322,14 +2099,19 @@ func (s *Store) CreateRecord(values map[string]any, actor string) (Record, error
 	}
 	now := time.Now().UTC()
 	actorName := strings.TrimSpace(actor)
+	actorID := s.lookupPartyIDByNameLocked(actorName)
 	rec := Record{
-		ID:        id,
-		Values:    normalized,
-		CreatedAt: now,
-		UpdatedAt: now,
-		CreatedBy: actorName,
-		UpdatedBy: actorName,
+		ID:          id,
+		Values:      normalized,
+		BoardOrder:  s.maxBoardOrderLocked() + 1000,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+		CreatedBy:   actorName,
+		CreatedByID: actorID,
+		UpdatedBy:   actorName,
+		UpdatedByID: actorID,
 	}
+	s.recomputeFormulasLocked(&rec, activeFields)
 
 	s.db.Records = append(s.db.Records, rec)
 	if err := writeJSONAtomic(s.dbPath, &s.db); err != nil {
@@ -1340,7 +2122,8 @@ func (s *Store) CreateRecord(values map[string]any, actor string) (Record, error
 	return cloneRecord(rec), nil
 }
 
-// UpdateRecord updates active field values on an existing record with optimistic concurrency checking.
+// UpdateRecord updates active field values on an existing record with optimistic concurrency checking
+// and writes ONLY changed fields into the lightweight change history backup.
 func (s *Store) UpdateRecord(id string, values map[string]any, actor string, expectedUpdatedAt *time.Time) (Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1361,8 +2144,12 @@ func (s *Store) UpdateRecord(id string, values map[string]any, actor string, exp
 		return Record{}, ErrConflict
 	}
 
+	activeFields := s.listActiveFieldsLocked()
 	merged := cloneMap(prev.Values)
-	for _, f := range s.listActiveFieldsLocked() {
+	for _, f := range activeFields {
+		if f.Type == FieldFormula {
+			continue
+		}
 		var raw any
 		if values != nil {
 			raw = values[f.ID]
@@ -1373,26 +2160,309 @@ func (s *Store) UpdateRecord(id string, values map[string]any, actor string, exp
 		}
 		merged[f.ID] = val
 	}
+	if err := s.evalInlineNumberExpressionsLocked(activeFields, merged); err != nil {
+		return Record{}, err
+	}
 
 	actorName := strings.TrimSpace(actor)
 	if actorName == "" {
 		actorName = prev.UpdatedBy
 	}
-	updated := Record{
-		ID:        prev.ID,
-		Values:    merged,
-		CreatedAt: prev.CreatedAt,
-		UpdatedAt: time.Now().UTC(),
-		CreatedBy: prev.CreatedBy,
-		UpdatedBy: actorName,
+	actorID := s.lookupPartyIDByNameLocked(actorName)
+	if actorID == "" {
+		actorID = prev.UpdatedByID
 	}
+	now := time.Now().UTC()
+	updated := Record{
+		ID:                prev.ID,
+		Values:            merged,
+		BoardOrder:        prev.BoardOrder,
+		IgnoredDuplicates: cloneStringSlice(prev.IgnoredDuplicates),
+		CreatedAt:         prev.CreatedAt,
+		UpdatedAt:         now,
+		CreatedBy:         prev.CreatedBy,
+		CreatedByID:       prev.CreatedByID,
+		UpdatedBy:         actorName,
+		UpdatedByID:       actorID,
+	}
+	s.recomputeFormulasLocked(&updated, activeFields)
+
+	diffs := computeFieldDiffs(activeFields, prev.Values, updated.Values)
+	prevChanges := make([]ChangeEntry, len(s.changes.Items))
+	copy(prevChanges, s.changes.Items)
+	if len(diffs) > 0 {
+		if cid, err := newID("chg"); err == nil {
+			entry := ChangeEntry{
+				ID:          cid,
+				RecordID:    updated.ID,
+				RecordLabel: summarizeRecordLabel(activeFields, updated.Values),
+				ChangedAt:   now,
+				ChangedBy:   actorName,
+				Changes:     diffs,
+			}
+			s.changes.Items = append([]ChangeEntry{entry}, s.changes.Items...)
+			if len(s.changes.Items) > maxChangesHistory {
+				s.changes.Items = s.changes.Items[:maxChangesHistory]
+			}
+			if err := writeJSONAtomic(s.changesPath, &s.changes); err != nil {
+				s.changes.Items = prevChanges
+				return Record{}, err
+			}
+		}
+	}
+
 	s.db.Records[idx] = updated
 	if err := writeJSONAtomic(s.dbPath, &s.db); err != nil {
 		s.db.Records[idx] = prev
+		s.changes.Items = prevChanges
 		return Record{}, err
 	}
 	s.maybeWriteDailyBackupLocked(time.Now())
 	return cloneRecord(updated), nil
+}
+
+// UpdateRecordIgnoredDuplicates persists duplicate pair IDs that the user chose to ignore.
+func (s *Store) UpdateRecordIgnoredDuplicates(id string, ignored []string) (Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := -1
+	for i, r := range s.db.Records {
+		if r.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return Record{}, ErrNotFound
+	}
+	prev := cloneRecord(s.db.Records[idx])
+	s.db.Records[idx].IgnoredDuplicates = cleanOptions(ignored)
+	if err := writeJSONAtomic(s.dbPath, &s.db); err != nil {
+		s.db.Records[idx] = prev
+		return Record{}, err
+	}
+	return cloneRecord(s.db.Records[idx]), nil
+}
+
+// ListChanges returns field-level edit history entries newest-first.
+func (s *Store) ListChanges() []ChangeEntry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ChangeEntry, len(s.changes.Items))
+	for i, item := range s.changes.Items {
+		c := item
+		diffs := make([]FieldDiff, len(item.Changes))
+		copy(diffs, item.Changes)
+		c.Changes = diffs
+		out[i] = c
+	}
+	return out
+}
+
+// RevertChange reverts ONLY the fields recorded in changeID back to their OldValue.
+func (s *Store) RevertChange(changeID, actor string) (Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var target *ChangeEntry
+	for i := range s.changes.Items {
+		if s.changes.Items[i].ID == changeID {
+			target = &s.changes.Items[i]
+			break
+		}
+	}
+	if target == nil {
+		return Record{}, ErrNotFound
+	}
+
+	recIdx := -1
+	for i, r := range s.db.Records {
+		if r.ID == target.RecordID {
+			recIdx = i
+			break
+		}
+	}
+	if recIdx == -1 {
+		return Record{}, ErrNotFound
+	}
+
+	prev := cloneRecord(s.db.Records[recIdx])
+	nextVals := cloneMap(prev.Values)
+	for _, d := range target.Changes {
+		nextVals[d.FieldID] = d.OldValue
+	}
+	activeFields := s.listActiveFieldsLocked()
+	now := time.Now().UTC()
+	actorName := strings.TrimSpace(actor)
+	updated := Record{
+		ID:                prev.ID,
+		Values:            nextVals,
+		BoardOrder:        prev.BoardOrder,
+		IgnoredDuplicates: cloneStringSlice(prev.IgnoredDuplicates),
+		CreatedAt:         prev.CreatedAt,
+		UpdatedAt:         now,
+		CreatedBy:         prev.CreatedBy,
+		CreatedByID:       prev.CreatedByID,
+		UpdatedBy:         actorName,
+		UpdatedByID:       s.lookupPartyIDByNameLocked(actorName),
+	}
+	s.recomputeFormulasLocked(&updated, activeFields)
+	s.db.Records[recIdx] = updated
+
+	if err := writeJSONAtomic(s.dbPath, &s.db); err != nil {
+		s.db.Records[recIdx] = prev
+		return Record{}, err
+	}
+	return cloneRecord(updated), nil
+}
+
+// EmptyTrash permanently clears deleted trash items and field-level edit diffs after multi-step confirmation.
+// A safety snapshot is NOT skipped — callers get the exact cleared counts.
+func (s *Store) EmptyTrash() (deletedCleared int, changesCleared int, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	deletedCleared = len(s.trash.Items)
+	changesCleared = len(s.changes.Items)
+	prevTrash := s.trash
+	prevChanges := s.changes
+
+	s.trash.Items = []DeletedRecord{}
+	s.changes.Items = []ChangeEntry{}
+	if err := writeJSONAtomic(s.trashPath, &s.trash); err != nil {
+		s.trash = prevTrash
+		s.changes = prevChanges
+		return 0, 0, err
+	}
+	if err := writeJSONAtomic(s.changesPath, &s.changes); err != nil {
+		s.changes = prevChanges
+		return deletedCleared, 0, err
+	}
+	return deletedCleared, changesCleared, nil
+}
+
+// ListSavedFilters returns all persisted search filter presets.
+func (s *Store) ListSavedFilters() []SavedFilter {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]SavedFilter, len(s.db.SavedFilters))
+	copy(out, s.db.SavedFilters)
+	return out
+}
+
+// SaveFilter creates and persists a named search filter preset.
+func (s *Store) SaveFilter(name, query, creatorFilter, actor string) (SavedFilter, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	trimmedName := strings.TrimSpace(name)
+	if trimmedName == "" {
+		return SavedFilter{}, validationError("a szűrő neve nem lehet üres")
+	}
+	if len([]rune(trimmedName)) > 60 {
+		return SavedFilter{}, validationError("a szűrő neve legfeljebb 60 karakter lehet")
+	}
+	trimmedQuery := strings.TrimSpace(query)
+	cf := strings.TrimSpace(creatorFilter)
+	if cf != "mine" && cf != "others" {
+		cf = "all"
+	}
+	if trimmedQuery == "" && cf == "all" {
+		return SavedFilter{}, validationError("adjon meg keresési feltételt vagy létrehozó szűrőt")
+	}
+
+	id, err := newID("flt")
+	if err != nil {
+		return SavedFilter{}, err
+	}
+	sf := SavedFilter{
+		ID:            id,
+		Name:          trimmedName,
+		Query:         trimmedQuery,
+		CreatorFilter: cf,
+		CreatedAt:     time.Now().UTC(),
+		CreatedBy:     strings.TrimSpace(actor),
+	}
+	prev := append([]SavedFilter(nil), s.db.SavedFilters...)
+	s.db.SavedFilters = append(s.db.SavedFilters, sf)
+	if err := writeJSONAtomic(s.dbPath, &s.db); err != nil {
+		s.db.SavedFilters = prev
+		return SavedFilter{}, err
+	}
+	return sf, nil
+}
+
+// DeleteSavedFilter removes a saved search filter preset by ID.
+func (s *Store) DeleteSavedFilter(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := -1
+	for i, sf := range s.db.SavedFilters {
+		if sf.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return ErrNotFound
+	}
+	prev := append([]SavedFilter(nil), s.db.SavedFilters...)
+	s.db.SavedFilters = append(s.db.SavedFilters[:idx], s.db.SavedFilters[idx+1:]...)
+	if err := writeJSONAtomic(s.dbPath, &s.db); err != nil {
+		s.db.SavedFilters = prev
+		return err
+	}
+	return nil
+}
+
+// SetDataDir validates newDir is writable, optionally copies existing data files, and switches store paths.
+func (s *Store) SetDataDir(newDir string, copyExisting bool) error {
+	absNew, err := filepath.Abs(strings.TrimSpace(newDir))
+	if err != nil {
+		return validationError("érvénytelen mappaútvonal")
+	}
+	if err := os.MkdirAll(absNew, 0o755); err != nil {
+		return validationError(fmt.Sprintf("nem sikerült létrehozni a mappát: %v", err))
+	}
+	probe, err := os.CreateTemp(absNew, ".webdb_write_test_*")
+	if err != nil {
+		return validationError(fmt.Sprintf("a megadott mappa nem írható: %v", err))
+	}
+	probeName := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(probeName)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if copyExisting && !strings.EqualFold(absNew, s.dataDir) {
+		_ = os.MkdirAll(filepath.Join(absNew, backupDirName, dailyBackupDirName), 0o755)
+		copyFileBestEffort(s.dbPath, filepath.Join(absNew, activeDBFileName))
+		copyFileBestEffort(s.authPath, filepath.Join(absNew, authConfigFileName))
+		copyFileBestEffort(s.trashPath, filepath.Join(absNew, backupDirName, trashFileName))
+		copyFileBestEffort(s.changesPath, filepath.Join(absNew, backupDirName, changesFileName))
+		copyFileBestEffort(s.journalPath, filepath.Join(absNew, backupDirName, journalFileName))
+	}
+
+	s.dataDir = absNew
+	s.dbPath = filepath.Join(absNew, activeDBFileName)
+	s.authPath = filepath.Join(absNew, authConfigFileName)
+	s.backupDir = filepath.Join(absNew, backupDirName)
+	s.dailyBackupDir = filepath.Join(s.backupDir, dailyBackupDirName)
+	s.trashPath = filepath.Join(s.backupDir, trashFileName)
+	s.changesPath = filepath.Join(s.backupDir, changesFileName)
+	s.journalPath = filepath.Join(s.backupDir, journalFileName)
+	_ = os.MkdirAll(s.dailyBackupDir, 0o755)
+
+	if err := writeJSONAtomic(s.dbPath, &s.db); err != nil {
+		return err
+	}
+	if err := writeJSONAtomic(s.authPath, &s.auth); err != nil {
+		return err
+	}
+	return nil
 }
 
 // SoftDeleteRecord removes a record from active storage and writes a snapshot into the separate backup store and journal.
@@ -1620,6 +2690,16 @@ func (s *Store) ExportFullBackup() map[string]any {
 	for i, item := range s.trash.Items {
 		trash[i] = cloneDeletedRecord(item)
 	}
+	changes := make([]ChangeEntry, len(s.changes.Items))
+	for i, item := range s.changes.Items {
+		c := item
+		diffs := make([]FieldDiff, len(item.Changes))
+		copy(diffs, item.Changes)
+		c.Changes = diffs
+		changes[i] = c
+	}
+	filters := make([]SavedFilter, len(s.db.SavedFilters))
+	copy(filters, s.db.SavedFilters)
 
 	return map[string]any{
 		"schemaVersion": currentSchemaVersion,
@@ -1628,6 +2708,8 @@ func (s *Store) ExportFullBackup() map[string]any {
 		"fields":        fields,
 		"records":       records,
 		"trash":         trash,
+		"changes":       changes,
+		"savedFilters":  filters,
 	}
 }
 

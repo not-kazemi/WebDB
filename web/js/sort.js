@@ -17,7 +17,7 @@ function isEmptyValue(val, type) {
 }
 
 function compareValues(a, b, type) {
-  if (type === 'number') {
+  if (type === 'number' || type === 'formula') {
     const na = Number(a);
     const nb = Number(b);
     if (Number.isNaN(na) && Number.isNaN(nb)) return 0;
@@ -91,5 +91,49 @@ export function sortRecords(records, fields, sortConfig) {
     return ra.id.localeCompare(rb.id);
   });
 
+  return list;
+}
+
+export function sortBoardColumnRecords(records, fields, sortConfig, mode = 'manual') {
+  if (mode !== 'manual') {
+    return sortRecords(records, fields, sortConfig);
+  }
+  const list = [...records];
+  list.sort((ra, rb) => {
+    const oa = Number(ra.boardOrder || 0);
+    const ob = Number(rb.boardOrder || 0);
+    if (oa !== ob) {
+      if (oa === 0) return 1;
+      if (ob === 0) return -1;
+      return oa - ob;
+    }
+    const createdCmp = compareValues(ra.createdAt || '', rb.createdAt || '', 'timestamp');
+    if (createdCmp !== 0) return createdCmp;
+    return String(ra.id || '').localeCompare(String(rb.id || ''));
+  });
+  return list;
+}
+
+export function sortTrashItems(items, sortKey = 'deleted_desc') {
+  const list = [...(items || [])];
+  list.sort((a, b) => {
+    const timeA = a.deletedAt || a.changedAt || '';
+    const timeB = b.deletedAt || b.changedAt || '';
+    switch (sortKey) {
+      case 'deleted_asc':
+        return compareValues(timeA, timeB, 'timestamp');
+      case 'created_desc':
+        return compareValues(b.createdAt || timeB, a.createdAt || timeA, 'timestamp');
+      case 'created_asc':
+        return compareValues(a.createdAt || timeA, b.createdAt || timeB, 'timestamp');
+      case 'actor_asc': {
+        const aa = a.deletedBy || a.changedBy || a.createdBy || '';
+        const ab = b.deletedBy || b.changedBy || b.createdBy || '';
+        return huCollator.compare(aa, ab) || compareValues(timeB, timeA, 'timestamp');
+      }
+      default: // deleted_desc
+        return compareValues(timeB, timeA, 'timestamp');
+    }
+  });
   return list;
 }

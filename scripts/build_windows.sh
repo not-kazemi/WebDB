@@ -10,7 +10,7 @@ echo "Windows ikon és erőforrás generálása..."
 python3 scripts/gen_win_icon.py
 
 echo "WebDB.exe fordítása Windows (amd64) rendszerre..."
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/WebDB.exe .
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -X webdb/internal/version.Version=v1.2.0" -o dist/WebDB.exe .
 
 cp scripts/tuzfal_engedelyezes.bat dist/tuzfal_engedelyezes.bat
 cp scripts/automatikus_inditas.bat dist/automatikus_inditas.bat

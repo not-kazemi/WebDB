@@ -37,7 +37,7 @@
 
         <h1 id="setup-title" class="auth-title">Első indítás — Adatbázis beállítása</h1>
         <p class="auth-subtitle">
-          Adjon nevet az adatbázisnak, és állítson be jelszót a hozzáféréshez. Két külön jelszóval automatikusan látható, melyik fél rögzítette vagy módosította a sorokat. Mindkettő később bármikor megváltoztatható.
+          Adjon nevet az adatbázisnak, és állítson be jelszót a hozzáféréshez. Külön jelszavakkal automatikusan látható, melyik fél rögzítette vagy módosította a sorokat. Mindez később bármikor megváltoztatható.
         </p>
 
         <form id="setup-form" novalidate class="stack-form">
@@ -94,6 +94,38 @@
               </div>
             </div>
           </div>
+
+          <label class="checkbox-row" for="setup-party3-enabled">
+            <input id="setup-party3-enabled" type="checkbox">
+            <span>Opcionális csak olvasható fiók (megtekintő / külső fél részére)</span>
+          </label>
+
+          <div id="setup-party3-fields" class="party-setup-box hidden">
+            <p class="party-box-title">Megtekintő (csak olvasható)</p>
+            <div class="form-field">
+              <label for="setup-party3-name">Megtekintő neve</label>
+              <input id="setup-party3-name" name="party3Name" type="text" maxlength="50" value="Megtekintő" placeholder="pl. Külső megtekintő">
+            </div>
+            <div class="form-field">
+              <label for="setup-party3-passcode">Megtekintő jelszava</label>
+              <div class="password-input-wrap">
+                <input id="setup-party3-passcode" name="party3Passcode" type="password" autocomplete="new-password" placeholder="Eltérő, legalább 4 karakter">
+                <button type="button" class="toggle-visibility-btn" data-target="setup-party3-passcode" aria-label="Jelszó megjelenítése">Mutat</button>
+              </div>
+            </div>
+            <div class="form-field">
+              <label for="setup-party3-confirm">Jelszó megerősítése</label>
+              <div class="password-input-wrap">
+                <input id="setup-party3-confirm" name="party3Confirm" type="password" autocomplete="new-password" placeholder="Írja be újra a jelszót">
+                <button type="button" class="toggle-visibility-btn" data-target="setup-party3-confirm" aria-label="Jelszó megerősítése megjelenítése">Mutat</button>
+              </div>
+            </div>
+          </div>
+
+          <label class="checkbox-row" for="setup-prevent-sleep">
+            <input id="setup-prevent-sleep" type="checkbox">
+            <span>Windows alvó mód letiltása futás közben (szerverként használt géphez)</span>
+          </label>
 
           <div id="setup-error" class="form-error hidden" role="alert"></div>
 
@@ -176,6 +208,12 @@
           </nav>
 
           <div class="header-right">
+            <button id="user-device-btn" type="button" class="device-btn hidden" title="Bejelentkezett fél, eszköz és online felhasználók"></button>
+
+            <button id="density-toggle-btn" type="button" class="btn btn-ghost header-btn" title="Nézet sűrűsége (Normál / Kompakt)">
+              <span id="density-toggle-label">Kompakt</span>
+            </button>
+
             <button id="theme-toggle-btn" type="button" class="btn btn-ghost header-btn" aria-label="Téma váltása">
               <span id="theme-toggle-icon" aria-hidden="true"></span>
               <span id="theme-toggle-label">Sötét mód</span>
@@ -191,20 +229,43 @@
               </button>
               <div id="settings-dropdown" class="popover-menu hidden" role="menu" aria-labelledby="settings-menu-btn">
                 <div id="settings-party-caption" class="settings-caption"></div>
+                <button id="menu-system-settings" type="button" class="menu-item" role="menuitem">Rendszer, frissítés és napló</button>
+                <button id="menu-snapshots" type="button" class="menu-item" role="menuitem">Pillanatképek böngészése</button>
+                <button id="menu-logs" type="button" class="menu-item" role="menuitem">Napló és előzmények</button>
+                <div class="menu-separator" role="separator"></div>
                 <button id="menu-rename-app" type="button" class="menu-item" role="menuitem">Név módosítása</button>
                 <button id="menu-manage-auth" type="button" class="menu-item" role="menuitem">Jelszavak és felek</button>
-                <button id="menu-export-csv" type="button" class="menu-item" role="menuitem">Exportálás (Excel / CSV)</button>
+                <div class="menu-separator" role="separator"></div>
+                <button id="menu-export-xlsx" type="button" class="menu-item" role="menuitem">Excel exportálás (.xlsx)</button>
+                <button id="menu-export-csv" type="button" class="menu-item" role="menuitem">CSV exportálás (.csv)</button>
                 <button id="menu-backup-json" type="button" class="menu-item" role="menuitem">Teljes mentés (.json)</button>
-                <button id="menu-network-info" type="button" class="menu-item" role="menuitem">Hálózati elérés (Wi-Fi)</button>
+                <button id="menu-import-json" type="button" class="menu-item" role="menuitem">JSON importálása…</button>
+                <div class="menu-separator" role="separator"></div>
+                <button id="menu-network-info" type="button" class="menu-item" role="menuitem">Hálózati elérés és QR-kód</button>
+                <button id="menu-support-bundle" type="button" class="menu-item" role="menuitem">Támogatási csomag (.zip)</button>
                 <div class="menu-separator" role="separator"></div>
                 <button id="menu-logout" type="button" class="menu-item menu-item-danger" role="menuitem">Kijelentkezés</button>
               </div>
+              <input id="import-json-file-input" type="file" accept=".json,application/json" class="hidden" aria-hidden="true">
             </div>
           </div>
         </div>
       </header>
 
+      <!-- Élő szerkesztés sáv — csak akkor látszik, ha valaki épp szerkeszt valamit -->
+      <div id="live-editing-bar" class="live-editing-bar hidden" role="status" aria-live="polite"></div>
+
       <main class="main-content">
+        <div id="notice-stack" class="notice-stack">
+          <div id="update-banner" class="notice-bar notice-info hidden" role="status"></div>
+          <div id="system-warning-banner" class="notice-bar notice-warn hidden" role="alert"></div>
+          <div id="timezone-banner" class="notice-bar notice-warn hidden" role="status"></div>
+          <div id="draining-banner" class="notice-bar notice-danger hidden" role="alert"></div>
+          <div id="wip-warning-banner" class="notice-bar notice-warn hidden" role="status"></div>
+          <div id="cross-view-search-banner" class="notice-bar notice-info hidden" role="status"></div>
+          <div id="draft-recovery-banner" class="notice-bar notice-info hidden" role="status"></div>
+        </div>
+
         <!-- Aktív adatbázis / folyamat nézet -->
         <section id="records-view" class="content-section" aria-labelledby="page-heading">
           <div class="section-heading-row">
@@ -219,9 +280,20 @@
                   <circle cx="11" cy="11" r="7"/>
                   <path d="m20 20-3.5-3.5"/>
                 </svg>
-                <input id="search-input" type="search" placeholder="Keresés…" aria-label="Keresés az adatbázisban">
+                <input id="search-input" type="search" placeholder="Keresés… (status:)" aria-label="Keresés az adatbázisban" autocomplete="off">
                 <button id="search-clear-btn" type="button" class="search-clear-btn hidden" aria-label="Keresés törlése" title="Törlés">×</button>
+                <div id="search-dropdown" class="search-dropdown hidden" role="listbox" aria-label="Keresési előzmények és szűrők"></div>
               </div>
+
+              <div id="creator-filter-group" class="creator-filter hidden" role="group" aria-label="Létrehozó szerinti szűrő">
+                <button type="button" class="creator-btn active" data-creator="all">Összes</button>
+                <button type="button" class="creator-btn" data-creator="mine">Saját</button>
+                <button type="button" class="creator-btn" data-creator="others">Másoké</button>
+              </div>
+
+              <button id="paste-excel-btn" type="button" class="btn btn-secondary" title="Excel vagy táblázat beillesztése a vágólapról">
+                <span>Beillesztés</span>
+              </button>
 
               <button id="add-record-btn" type="button" class="btn btn-primary" title="Új sor (N)">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
@@ -267,15 +339,35 @@
             </div>
           </div>
 
+          <div id="saved-filters-bar" class="saved-filters-bar hidden">
+            <div id="saved-filters-list" class="saved-filters-list"></div>
+            <button id="save-filter-btn" type="button" class="btn btn-ghost btn-xs hidden">+ Szűrő mentése</button>
+          </div>
+
           <div id="records-offline-banner" class="offline-banner hidden" role="status" aria-live="polite">
             <div class="offline-banner-body">
               <span class="offline-banner-dot" aria-hidden="true"></span>
               <div class="offline-banner-text">
                 <strong id="records-offline-title">Offline — csak olvasható mód</strong>
                 <span id="records-offline-desc">Nincs kapcsolat a szerverrel. A mentett állapot látható; módosítás az újracsatlakozás után lehetséges.</span>
+                <span id="records-reconnect-meta" class="reconnect-meta hidden"></span>
+                <div class="reconnect-progress hidden" id="records-reconnect-progress">
+                  <div id="records-reconnect-bar" class="reconnect-progress-fill"></div>
+                </div>
               </div>
             </div>
             <button id="records-retry-sync-btn" type="button" class="btn btn-secondary btn-sm offline-retry-btn">Újrapróbálás</button>
+          </div>
+
+          <div id="bulk-action-bar" class="bulk-action-bar hidden" role="region" aria-label="Csoportos műveletek">
+            <strong id="bulk-count-label">0 kijelölve</strong>
+            <div class="bulk-actions-group">
+              <button id="bulk-edit-btn" type="button" class="btn btn-secondary btn-sm">Csoportos szerkesztés</button>
+              <button id="bulk-copy-btn" type="button" class="btn btn-secondary btn-sm">Másolás</button>
+              <button id="bulk-duplicate-btn" type="button" class="btn btn-secondary btn-sm">Duplikálás</button>
+              <button id="bulk-delete-btn" type="button" class="btn btn-danger btn-sm">Törlés</button>
+              <button id="bulk-clear-btn" type="button" class="btn btn-ghost btn-sm">Kijelölés törlése</button>
+            </div>
           </div>
 
           <div id="records-card" class="surface-card">
@@ -288,7 +380,7 @@
               </div>
               <h2 class="empty-title">Az adatbázis még üres</h2>
               <p class="empty-text">
-                Kezdje az első mezők (oszlopok) létrehozásával — például név, mennyiség, határidő vagy megjegyzés.
+                Kezdje az első mezők (oszlopok) létrehozásával — például név, mennyiség, határidő vagy képlet.
               </p>
               <button id="empty-create-field-btn" type="button" class="btn btn-primary">
                 + Első mező létrehozása
@@ -302,7 +394,7 @@
                 </svg>
               </div>
               <h2 class="empty-title">Még nincs rögzített sor</h2>
-              <p class="empty-text">A mezők készen állnak. Adja hozzá az első bejegyzést.</p>
+              <p class="empty-text">A mezők készen állnak. Adja hozzá az első bejegyzést, vagy illesszen be Excel táblázatot.</p>
               <button id="empty-add-record-btn" type="button" class="btn btn-primary">
                 + Első sor hozzáadása
               </button>
@@ -354,11 +446,16 @@
             </div>
 
             <div id="board-subbar" class="board-subbar hidden">
-              <div id="board-field-selector-wrap" class="board-field-selector hidden">
-                <label for="board-field-select">Csoportosítás:</label>
-                <select id="board-field-select"></select>
+              <div class="board-subbar-left">
+                <div id="board-field-selector-wrap" class="board-field-selector hidden">
+                  <label for="board-field-select">Csoportosítás:</label>
+                  <select id="board-field-select"></select>
+                </div>
+                <button id="board-sort-mode-btn" type="button" class="btn btn-secondary btn-sm" title="Kártyasorrend módja">
+                  Kézi sorrend
+                </button>
               </div>
-              <span class="board-tip">Húzza a kártyákat az oszlopok között, vagy használja a ← → gombokat</span>
+              <span class="board-tip">Húzza a kártyákat függőlegesen vagy oszlopok között · Mobilon húzza balra/jobbra</span>
               <button id="board-add-column-btn" type="button" class="btn btn-secondary btn-sm">
                 + Új oszlop
               </button>
@@ -372,14 +469,36 @@
         <section id="trash-view" class="content-section hidden" aria-labelledby="trash-heading">
           <div class="section-heading-row">
             <div>
-              <h1 id="trash-heading" class="page-title">Lomtár / Biztonsági mentés</h1>
+              <h1 id="trash-heading" class="page-title">Lomtár / Változásnapló</h1>
               <p class="page-subtitle">
-                Az eltávolított sorok nem törlődnek véglegesen — külön biztonsági fájlba kerülnek, és bármikor visszaállíthatók.
+                Az eltávolított sorok és a mezőszintű módosítási különbségek külön biztonsági fájlba kerülnek, és bármikor visszaállíthatók.
               </p>
             </div>
             <button id="back-to-records-btn" type="button" class="btn btn-secondary">
               Vissza az adatbázishoz
             </button>
+          </div>
+
+          <div class="trash-controls-bar">
+            <div class="trash-tabs" role="tablist">
+              <button id="trash-tab-deleted" type="button" class="view-tab active" role="tab" aria-selected="true">Törölt sorok</button>
+              <button id="trash-tab-changes" type="button" class="view-tab" role="tab" aria-selected="false">Módosítások (eltérések)</button>
+            </div>
+
+            <div class="trash-filter-row">
+              <input id="trash-search-input" type="search" placeholder="Keresés a lomtárban…" aria-label="Keresés a lomtárban">
+              <select id="trash-actor-select" aria-label="Szűrés fél szerint">
+                <option value="">Minden fél</option>
+              </select>
+              <select id="trash-sort-select" aria-label="Lomtár rendezése">
+                <option value="deleted_desc">Legújabb elöl</option>
+                <option value="deleted_asc">Legrégebbi elöl</option>
+                <option value="created_desc">Létrehozás szerint (újabb)</option>
+                <option value="created_asc">Létrehozás szerint (régebbi)</option>
+                <option value="actor_asc">Fél neve szerint</option>
+              </select>
+              <button id="empty-trash-btn" type="button" class="btn btn-danger-ghost btn-sm">Lomtár ürítése</button>
+            </div>
           </div>
 
           <div id="trash-offline-banner" class="offline-banner hidden" role="status" aria-live="polite">
@@ -388,6 +507,10 @@
               <div class="offline-banner-text">
                 <strong id="trash-offline-title">Offline — csak olvasható mód</strong>
                 <span id="trash-offline-desc">Nincs kapcsolat a szerverrel. A lomtár megtekinthető, de visszaállítás az újracsatlakozás után lehetséges.</span>
+                <span id="trash-reconnect-meta" class="reconnect-meta hidden"></span>
+                <div class="reconnect-progress hidden" id="trash-reconnect-progress">
+                  <div id="trash-reconnect-bar" class="reconnect-progress-fill"></div>
+                </div>
               </div>
             </div>
             <button id="trash-retry-sync-btn" type="button" class="btn btn-secondary btn-sm offline-retry-btn">Újrapróbálás</button>
@@ -402,8 +525,8 @@
                   <path d="M19 6l-1 14H6L5 6"/>
                 </svg>
               </div>
-              <h2 class="empty-title">A lomtár üres</h2>
-              <p class="empty-text">Még nem távolítottak el egyetlen sort sem.</p>
+              <h2 class="empty-title">A lista üres</h2>
+              <p class="empty-text">Nincs megjeleníthető törölt sor vagy módosítási bejegyzés.</p>
             </div>
 
             <div id="trash-table-wrap" class="table-wrap hidden">
@@ -418,10 +541,29 @@
                 <tbody id="trash-tbody"></tbody>
               </table>
             </div>
+
+            <div id="trash-changes-wrap" class="table-wrap hidden">
+              <table id="trash-changes-table" class="data-table">
+                <thead>
+                  <tr>
+                    <th>Módosítás ideje</th>
+                    <th>Bejegyzés</th>
+                    <th>Megváltozott mezők</th>
+                    <th class="actions-col">Művelet</th>
+                  </tr>
+                </thead>
+                <tbody id="trash-changes-tbody"></tbody>
+              </table>
+            </div>
           </div>
         </section>
       </main>
+
+      <footer id="app-footer" class="app-footer"></footer>
     </div>
+
+    <!-- Nem zavaró hibasáv / hibakezelő fiók -->
+    <div id="error-drawer" class="error-drawer hidden" role="status" aria-live="polite"></div>
 
     <!-- Modális ablak konténer -->
     <div id="modal-root" class="modal-root hidden" aria-hidden="true"></div>

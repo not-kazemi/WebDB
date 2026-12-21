@@ -49,6 +49,11 @@ func (b *Broker) Unsubscribe(id uint64) {
 
 // Publish broadcasts an event to every connected listener. Slow clients drop oldest/overflow events.
 func (b *Broker) Publish(eventType string, payload map[string]any) {
+	b.PublishExcept(0, eventType, payload)
+}
+
+// PublishExcept broadcasts an event to every connected listener except excludeID.
+func (b *Broker) PublishExcept(excludeID uint64, eventType string, payload map[string]any) {
 	ev := Event{
 		Type:    eventType,
 		Payload: payload,
@@ -56,7 +61,10 @@ func (b *Broker) Publish(eventType string, payload map[string]any) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for _, ch := range b.subs {
+	for id, ch := range b.subs {
+		if excludeID != 0 && id == excludeID {
+			continue
+		}
 		select {
 		case ch <- ev:
 		default:
