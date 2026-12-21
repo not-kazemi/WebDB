@@ -98,16 +98,14 @@ function renderDynamicFieldInput(field, rawValue) {
   } else if (field.type === 'select') {
     const current = String(rawValue ?? '');
     const opts = Array.isArray(field.options) ? field.options : [];
-    const optionsHtml = [
-      `<option value="">— Válasszon —</option>`,
-      ...opts.map(
-        (opt) => `<option value="${escapeHtml(opt)}"${opt === current ? ' selected' : ''}>${escapeHtml(opt)}</option>`,
-      ),
-    ];
-    if (current && !opts.includes(current)) {
-      optionsHtml.push(`<option value="${escapeHtml(current)}" selected>${escapeHtml(current)} (korábbi)</option>`);
-    }
-    controlHtml = `<select id="${escapeHtml(inputId)}" name="${escapeHtml(field.id)}">${optionsHtml.join('')}</select>`;
+    const listId = `${inputId}-list`;
+    const optionsHtml = opts
+      .map((opt) => `<option value="${escapeHtml(opt)}"></option>`)
+      .join('');
+    controlHtml = `
+      <input id="${escapeHtml(inputId)}" name="${escapeHtml(field.id)}" type="text" list="${escapeHtml(listId)}" value="${escapeHtml(current)}" placeholder="Válasszon vagy írjon be saját értéket…" autocomplete="off">
+      <datalist id="${escapeHtml(listId)}">${optionsHtml}</datalist>
+    `;
   } else {
     controlHtml = `<input id="${escapeHtml(inputId)}" name="${escapeHtml(field.id)}" type="text" value="${escapeHtml(rawValue ?? '')}">`;
   }

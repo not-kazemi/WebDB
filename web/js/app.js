@@ -40,6 +40,8 @@ const els = {
   loginBrandName: document.getElementById('login-brand-name'),
   headerBrandName: document.getElementById('header-brand-name'),
   pageHeading: document.getElementById('page-heading'),
+  activeViewBadge: document.getElementById('active-view-badge'),
+  activeViewLabel: document.getElementById('active-view-label'),
 
   setupForm: document.getElementById('setup-form'),
   setupAppName: document.getElementById('setup-app-name'),
@@ -198,6 +200,37 @@ function showToast(message, type = 'default', action = null) {
   setTimeout(dismiss, action ? 6500 : 3200);
 }
 
+function updateActiveViewIndicator(boardField = currentBoardField) {
+  if (!els.activeViewBadge || !els.activeViewLabel) return;
+  const dbName = state.appName || 'Adatbázis';
+  if (state.view === 'board') {
+    if (boardField) {
+      els.activeViewLabel.textContent = `Aktív kategória: ${boardField.name}`;
+      els.activeViewBadge.title = `Aktív adatbázis és kategória: ${dbName} — ${boardField.name} (Folyamat nézet)`;
+    } else {
+      els.activeViewLabel.textContent = 'Aktív nézet: Folyamat';
+      els.activeViewBadge.title = `Aktív adatbázis és nézet: ${dbName} — Folyamat`;
+    }
+  } else {
+    els.activeViewLabel.textContent = 'Aktív nézet: Táblázat';
+    els.activeViewBadge.title = `Aktív adatbázis és nézet: ${dbName} — Táblázat`;
+  }
+}
+
+function updateRecordsMetaText(boardField, filteredCount, totalCount, fieldCount, hasQuery) {
+  const dbName = state.appName || 'Adatbázis';
+  const countPart = hasQuery
+    ? `${filteredCount} / ${totalCount} találat · ${fieldCount} mező`
+    : `${totalCount} sor · ${fieldCount} mező`;
+  if (state.view === 'board') {
+    els.recordsMeta.textContent = boardField
+      ? `Folyamat · ${boardField.name} · ${countPart}`
+      : `Folyamat · ${countPart}`;
+  } else {
+    els.recordsMeta.textContent = `${dbName} · ${countPart}`;
+  }
+}
+
 function updateAppNameUI() {
   const name = state.appName || 'Adatbázis';
   document.title = name;
@@ -205,6 +238,17 @@ function updateAppNameUI() {
   els.headerBrandName.textContent = name;
   els.pageHeading.textContent = name;
   els.setupBrandName.textContent = state.appName || 'Új adatbázis';
+  updateActiveViewIndicator(state.view === 'board' ? currentBoardField : null);
+  if (state.authStatus.authenticated && state.view !== 'trash') {
+    const { filtered, normalizedQuery } = getFilteredRecords();
+    updateRecordsMetaText(
+      state.view === 'board' ? currentBoardField : null,
+      filtered.length,
+      state.records.length,
+      state.fields.length,
+      Boolean(normalizedQuery),
+    );
+  }
 }
 
 function updatePartyUI() {
@@ -403,12 +447,6 @@ function renderRecordsSection() {
   els.searchWrap.classList.toggle('hidden', fieldCount === 0);
   els.searchClearBtn.classList.toggle('hidden', !state.searchQuery);
 
-  if (normalizedQuery) {
-    els.recordsMeta.textContent = `${filtered.length} / ${totalCount} találat · ${fieldCount} mező`;
-  } else {
-    els.recordsMeta.textContent = `${totalCount} sor · ${fieldCount} mező`;
-  }
-
   els.addRecordBtn.disabled = fieldCount === 0;
   els.addRecordBtn.title = fieldCount === 0 ? 'Előbb hozzon létre legalább egy mezőt' : 'Új sor (N)';
 
@@ -508,10 +546,14 @@ function renderRecordsSection() {
       },
     });
     currentBoardField = result.boardField;
+    updateActiveViewIndicator(result.boardField);
+    updateRecordsMetaText(result.boardField, filtered.length, totalCount, fieldCount, Boolean(normalizedQuery));
     return;
   }
 
   // Table view (Táblázat)
+  updateActiveViewIndicator(null);
+  updateRecordsMetaText(null, filtered.length, totalCount, fieldCount, Boolean(normalizedQuery));
   els.boardContainer.classList.add('hidden');
   els.recordsCard.classList.remove('hidden');
 
