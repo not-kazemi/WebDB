@@ -6,7 +6,7 @@ import (
 )
 
 // Version is the current WebDB release version (overridable via -ldflags -X).
-var Version = "v1.2.1"
+var Version = "v1.2.2"
 
 const (
 	// RepoOwner is the GitHub owner used for update checks.

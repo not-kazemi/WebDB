@@ -485,7 +485,7 @@ function renderBanners() {
     els.updateBanner.innerHTML = `
       <div class="notice-bar-body">
         <strong>Új verzió érhető el: ${escapeHtml(upd.latestVersion)}</strong>
-        <span>(jelenlegi: ${escapeHtml(state.version || upd.currentVersion || 'v1.2.1')})</span>
+        <span>(jelenlegi: ${escapeHtml(state.version || upd.currentVersion || 'v1.2.2')})</span>
       </div>
       <div class="notice-bar-actions">
         ${!state.isReadOnly ? '<button type="button" class="btn btn-primary btn-xs" id="banner-update-now-btn">Frissítés most</button>' : ''}
@@ -631,7 +631,7 @@ function renderBanners() {
 
 function renderFooter() {
   if (!els.appFooter) return;
-  const ver = state.version || 'v1.2.1';
+  const ver = state.version || 'v1.2.2';
   const upd = state.updateInfo;
   let updText = 'Naprakész';
   let updCls = 'pill-ok';

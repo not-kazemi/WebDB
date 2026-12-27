@@ -49,7 +49,7 @@ function pickCardTitleAndMeta(record, fields, boardFieldId, searchTerms) {
       cardHighlight = hl;
     }
     if (f.type === 'boolean') {
-      if (val) metaItems.push({ label: f.name, text: 'Igen', tone: 'tone-2', hl });
+      if (val) metaItems.push({ label: f.name, text: 'Igen', tone: 'tone-2', hl, type: f.type });
       continue;
     }
     if (val === null || val === undefined || String(val).trim() === '') continue;
@@ -57,8 +57,8 @@ function pickCardTitleAndMeta(record, fields, boardFieldId, searchTerms) {
     let tone = '';
     if (f.type === 'select') tone = optionToneClass(f, val);
     else if (text.length > 68) text = `${text.slice(0, 68)}…`;
-    metaItems.push({ label: f.name, text, tone, hl });
-    if (metaItems.length >= 4) break;
+    metaItems.push({ label: f.name, text, tone, hl, type: f.type });
+    if (metaItems.length >= 6) break;
   }
 
   return {
@@ -202,9 +202,15 @@ export function renderBoardView({
                           .map((m) => {
                             const hlCls = m.hl ? ` hl-chip-${m.hl.color}` : '';
                             const inner = highlightHtml(m.text, searchTerms);
-                            return m.tone
-                              ? `<span class="status-chip chip-xs ${m.tone}${hlCls}" title="${escapeHtml(m.label)}">${inner}</span>`
-                              : `<span class="card-meta-pill${hlCls}" title="${escapeHtml(m.hl?.label || m.label)}">${inner}</span>`;
+                            const isNumeric = m.type === 'number' || m.type === 'formula';
+                            const tooltip = m.hl?.label ? `${m.label}: ${m.hl.label}` : m.label;
+                            if (m.tone) {
+                              return `<span class="status-chip chip-xs ${m.tone}${hlCls}" title="${escapeHtml(tooltip)}">${inner}</span>`;
+                            }
+                            if (isNumeric) {
+                              return `<span class="card-meta-pill card-meta-pill-labeled${hlCls}" title="${escapeHtml(tooltip)}"><span class="card-meta-key">${escapeHtml(m.label)}:</span><span class="card-meta-val">${inner}</span></span>`;
+                            }
+                            return `<span class="card-meta-pill${hlCls}" title="${escapeHtml(tooltip)}">${inner}</span>`;
                           })
                           .join('')}
                       </div>`

@@ -1681,6 +1681,36 @@ textarea {
   word-break: break-word;
 }
 
+.card-meta-pill-labeled {
+  align-items: baseline;
+  gap: 4px;
+}
+
+.card-meta-key {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card-meta-val {
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+[class*="hl-chip-"] .card-meta-key {
+  color: inherit;
+  opacity: 0.82;
+}
+
+[class*="hl-chip-"] .card-meta-val {
+  color: inherit;
+}
+
 .board-card-footer {
   display: flex;
   align-items: center;
@@ -2348,6 +2378,11 @@ textarea {
 .density-compact .card-meta-pill {
   font-size: 11px;
   padding: 1px 5px;
+}
+
+.density-compact .card-meta-key {
+  font-size: 10px;
+  max-width: 92px;
 }
 
 /* Wide layout mode */
